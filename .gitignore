@@ -68,6 +68,7 @@ books/
 outetts/
 kukuro/
 kukuro1/
+demo_outputs/
 debug_download/
 tts_output/
 tts_online_output/
@@ -91,3 +92,12 @@ test_output*/
 
 # Disposable local backups
 **/* copy.py
+
+# Keep structured demo inputs visible even though they use .txt
+!demo_inputs/
+!demo_inputs/**/*.txt
+
+# Keep repo-level workspace organization docs/settings tracked
+!WORKSPACE_INDEX.md
+!.vscode/
+!.vscode/settings.json

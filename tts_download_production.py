@@ -9,6 +9,7 @@ PRODUCTION TTS DOWNLOAD SCRIPT
 """
 
 import asyncio
+import base64
 import os
 import sys
 import argparse
@@ -30,6 +31,7 @@ TTS_URL = "https://www.text-to-speech.online/"
 CHUNK_SIZE = 5000  # Characters per chunk
 MAX_RETRIES = 3
 RETRY_DELAY = 5  # seconds
+DOWNLOAD_CAPTURE_TIMEOUT_MS = 180000
 
 
 class TTSDownloader:
@@ -67,6 +69,49 @@ class TTSDownloader:
         self.context = await self.browser.new_context(
             accept_downloads=True,
             viewport={"width": 1280, "height": 720}
+        )
+
+        await self.context.add_init_script(
+            """
+            window.__copilotTtsCapture = { blob: null, dataUrl: null, filename: null, createdAt: null };
+
+            (() => {
+                const originalCreateObjectURL = URL.createObjectURL.bind(URL);
+                URL.createObjectURL = function(blob) {
+                    window.__copilotTtsCapture = {
+                        blob,
+                        dataUrl: null,
+                        filename: window.__copilotTtsCapture?.filename || null,
+                        createdAt: Date.now()
+                    };
+
+                    const reader = new FileReader();
+                    reader.onloadend = () => {
+                        window.__copilotTtsCapture = {
+                            ...window.__copilotTtsCapture,
+                            dataUrl: reader.result
+                        };
+                    };
+                    reader.readAsDataURL(blob);
+
+                    return originalCreateObjectURL(blob);
+                };
+
+                const originalClick = HTMLAnchorElement.prototype.click;
+                HTMLAnchorElement.prototype.click = function() {
+                    if (this.download && this.href && this.href.startsWith('blob:')) {
+                        window.__copilotTtsCapture = {
+                            blob: window.__copilotTtsCapture?.blob || null,
+                            dataUrl: window.__copilotTtsCapture?.dataUrl || null,
+                            filename: this.download,
+                            createdAt: window.__copilotTtsCapture?.createdAt || Date.now()
+                        };
+                        return;
+                    }
+                    return originalClick.call(this);
+                };
+            })();
+            """
         )
 
         self.page = await self.context.new_page()
@@ -265,20 +310,98 @@ class TTSDownloader:
             print("✅ Download button ready")
             await asyncio.sleep(2)
 
-            # Set up download promise BEFORE clicking
-            async with self.page.expect_download(timeout=60000) as download_info:
-                # Click download button
-                await self.page.click('button:has-text("Download")')
-                print("⬇️ Download started...")
+            await self.page.evaluate(
+                """
+                () => {
+                    window.__copilotTtsCapture = { blob: null, dataUrl: null, filename: null, createdAt: null };
 
-            # Get download object
-            download = await download_info.value
-            suggested_name = download.suggested_filename
-            print(f"📄 Captured: {suggested_name}")
+                    if (!window.__copilotTtsCaptureWrapped) {
+                        const originalCreateObjectURL = URL.createObjectURL.bind(URL);
+                        URL.createObjectURL = function(blob) {
+                            window.__copilotTtsCapture = {
+                                blob,
+                                dataUrl: null,
+                                filename: window.__copilotTtsCapture?.filename || null,
+                                createdAt: Date.now()
+                            };
+
+                            const reader = new FileReader();
+                            reader.onloadend = () => {
+                                window.__copilotTtsCapture = {
+                                    ...window.__copilotTtsCapture,
+                                    dataUrl: reader.result
+                                };
+                            };
+                            reader.readAsDataURL(blob);
+
+                            return originalCreateObjectURL(blob);
+                        };
+
+                        const originalAnchorClick = HTMLAnchorElement.prototype.click;
+                        HTMLAnchorElement.prototype.click = function() {
+                            if (this.download && this.href && this.href.startsWith('blob:')) {
+                                window.__copilotTtsCapture = {
+                                    blob: window.__copilotTtsCapture?.blob || null,
+                                    dataUrl: window.__copilotTtsCapture?.dataUrl || null,
+                                    filename: this.download,
+                                    createdAt: window.__copilotTtsCapture?.createdAt || Date.now()
+                                };
+                                return;
+                            }
+                            return originalAnchorClick.call(this);
+                        };
+
+                        window.__copilotTtsCaptureWrapped = true;
+                    }
+                }
+                """
+            )
+
+            await self.page.click('button:has-text("Download")')
+            print("⬇️ Download synthesis started...")
+
+            capture = await self.page.evaluate(
+                """
+                async (timeoutMs) => {
+                    const sleep = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+                    const start = Date.now();
+
+                    while (Date.now() - start < timeoutMs) {
+                        const state = window.__copilotTtsCapture || {};
+                        if (state.dataUrl) {
+                            const filename = state.filename || 'speech.mp3';
+                            const dataUrl = state.dataUrl;
+                            window.__copilotTtsCapture = { blob: null, dataUrl: null, filename: null, createdAt: null };
+                            return { filename, dataUrl };
+                        }
+                        await sleep(500);
+                    }
+
+                    return null;
+                }
+                """,
+                DOWNLOAD_CAPTURE_TIMEOUT_MS,
+            )
+
+            if not capture or not capture.get("dataUrl"):
+                print("❌ Download capture timed out")
+                self.stats["failed_downloads"] += 1
+                return False
+
+            print(f"📄 Captured: {capture.get('filename', 'speech.mp3')}")
+
+            data_url = capture["dataUrl"]
+            if "," not in data_url:
+                print("❌ Invalid blob payload returned from page")
+                self.stats["failed_downloads"] += 1
+                return False
+
+            _, encoded_audio = data_url.split(",", 1)
+            audio_bytes = base64.b64decode(encoded_audio)
 
             # Save to specific path
             target_path = self.output_dir / f"chunk_{chunk_index:04d}.mp3"
-            await download.save_as(str(target_path))
+            target_path.write_bytes(audio_bytes)
 
             # Verify file
             await asyncio.sleep(2)
@@ -333,11 +456,10 @@ class TTSDownloader:
             if not await self.enter_text(text):
                 raise Exception("Text entry failed")
 
-            # Click play
+            # The site behaves more reliably when playback is primed before download.
             if not await self.click_play():
                 raise Exception("Play button failed")
 
-            # Download
             if await self.download_audio(chunk_index):
                 return True
             else:
