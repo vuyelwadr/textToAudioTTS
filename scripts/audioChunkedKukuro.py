@@ -22,14 +22,22 @@ warnings.filterwarnings("ignore", category=FutureWarning,
                         module="torch.nn.utils.weight_norm")
 
 # Constants - Moved to top for easier configuration
-DEFAULT_OUTPUT_DIR = 'atlantis/output_joined'
-DEFAULT_FILE_NAME = 'atlantis/atlantis_join.txt'
+DEFAULT_OUTPUT_DIR = 'library/atlantis/output_joined'
+DEFAULT_FILE_NAME = 'library/atlantis/atlantis_join.txt'
 BATCH_SIZE = 10  # Process chunks in batches for better performance
 MAX_THREADS_PER_PROCESS = 2  # Limit threads per process to avoid memory issues
 VOICE_TO_USE = 'af_alloy'  # Default voice
 LANG_CODE = 'a'  # 'a' for English
 SAMPLE_RATE = 24020
-USE_GPU = torch.cuda.is_available()  # Auto-detect GPU
+
+if torch.backends.mps.is_available():
+    DEVICE = torch.device('mps')
+elif torch.cuda.is_available():
+    DEVICE = torch.device('cuda')
+else:
+    DEVICE = torch.device('cpu')
+
+USE_ACCELERATOR = DEVICE.type != 'cpu'
 
 # Available voices to try
 AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'af_sunny', 'af_peaceful']
@@ -38,6 +46,15 @@ AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'af_sunny', 'af_peaceful']
 PITCH_VARIANCE = 0.0  # Add natural pitch variation
 BREATHINESS = 0.0    # Add slight breathiness
 PAUSE_FACTOR = 1.0    # Slightly longer pauses at punctuation
+
+def clear_device_cache():
+    if DEVICE.type == 'cuda':
+        torch.cuda.empty_cache()
+    elif DEVICE.type == 'mps' and hasattr(torch, 'mps'):
+        try:
+            torch.mps.empty_cache()
+        except Exception:
+            pass
 
 def derive_output_dir(input_file_path):
     """Derive an output directory based on the input file path"""
@@ -78,8 +95,7 @@ def get_pipeline(lang_code, model=True):
         if model:
             # Optimize for batch processing
             cached_pipelines[key].model.eval()  # Ensure model is in evaluation mode
-            if USE_GPU:
-                cached_pipelines[key].model.cuda()
+            cached_pipelines[key].model.to(DEVICE)
     return cached_pipelines[key]
 
 # Improved text chunking with LRU cache for phoneme generation
@@ -267,9 +283,10 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
     start_time = time.time()
     pipeline = get_pipeline(LANG_CODE, model=True)
     
-    # Move model to GPU if available
-    if USE_GPU and not next(pipeline.model.parameters()).is_cuda:
-        pipeline.model.cuda()
+    # Ensure the model is on the selected accelerator before generation starts.
+    model_device = next(pipeline.model.parameters()).device
+    if model_device != DEVICE:
+        pipeline.model.to(DEVICE)
     
     filepaths = []
     total_segments = len(batch_data)
@@ -301,7 +318,7 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
             for i, result in enumerate(generator):
                 filepath = os.path.join(output_dir, f'segment_{global_segment_index}_{i}.wav')
                 # Convert to numpy and save
-                if USE_GPU:
+                if getattr(result.audio, 'device', torch.device('cpu')).type != 'cpu':
                     audio_data = result.audio.cpu().numpy()
                 else:
                     audio_data = result.audio.numpy()
@@ -318,9 +335,7 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
         except Exception as e:
             print(f"Error generating audio for segment {global_segment_index}: {str(e)}")
     
-    # Clear CUDA cache after batch processing
-    if USE_GPU:
-        torch.cuda.empty_cache()
+    clear_device_cache()
     
     # Mark batch as completed
     complete_batch(progress_tracker, process_id)
@@ -380,7 +395,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         print(f"Created {total_batches} batches for processing")
         
         # Set up for single-process execution
-        print(f"Using single process for audio generation on {'GPU' if USE_GPU else 'CPU'}")
+        print(f"Using single process for audio generation on {DEVICE.type.upper()}")
         
         # Create simplified progress tracker
         start_time = time.time()
@@ -408,9 +423,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         
         print(f"Generated {len(all_filepaths)} audio segments in {time.time() - start_time:.2f} seconds")
         
-        # Clean up GPU memory
-        if USE_GPU:
-            torch.cuda.empty_cache()
+        clear_device_cache()
         gc.collect()
         
         return all_filepaths
@@ -523,7 +536,7 @@ def main():
     output_dir = args.output if args.output is not None else derive_output_dir(args.file)
     
     print(f"Starting text-to-speech conversion with Kokoro TTS")
-    print(f"Using {'GPU' if USE_GPU else 'CPU'} for inference")
+    print(f"Using {DEVICE.type.upper()} for inference")
     print(f"Processing file: {args.file}")
     print(f"Using voice: {args.voice}")
     print(f"Output directory: {output_dir}")

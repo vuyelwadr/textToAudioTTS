@@ -45,7 +45,7 @@ playwright install chromium
 
 ```bash
 # Test with visible browser (recommended for first run)
-python3 playwright_tts_download.py
+python3 scripts/playwright_tts_download.py
 
 # This will:
 # - Open browser window
@@ -58,10 +58,10 @@ python3 playwright_tts_download.py
 
 ```bash
 # Process a text file
-python3 tts_download_production.py test_input.txt
+python3 scripts/tts_download_production.py inputs/test_input.txt
 
 # With options
-python3 tts_download_production.py your_file.txt \
+python3 scripts/tts_download_production.py your_file.txt \
     --output my_output_dir \
     --start-chunk 0 \
     --end-chunk 50 \
@@ -70,32 +70,32 @@ python3 tts_download_production.py your_file.txt \
 
 ## 📂 Files Created
 
-1. **playwright_tts_download.py** - Simple test script (fixed syntax)
+1. **scripts/playwright_tts_download.py** - Simple test script (fixed syntax)
    - Single chunk test
    - Shows browser window
    - Downloads to `debug_download/`
    - Good for testing/debugging
 
-2. **tts_download_production.py** - Production script
+2. **scripts/tts_download_production.py** - Production script
    - Multiple chunk support
    - Progress tracking
    - Error retry logic
    - Session reports
    - Headless mode option
 
-3. **test_input.txt** - Sample text file for testing
+3. **inputs/test_input.txt** - Sample text file for testing
 
 ## 🎯 Quick Test Commands
 
 ```bash
 # 1. Simple test (visible browser)
-python3 playwright_tts_download.py
+python3 scripts/playwright_tts_download.py
 
 # 2. Production test with sample file
-python3 tts_download_production.py test_input.txt --no-headless
+python3 scripts/tts_download_production.py inputs/test_input.txt --no-headless
 
 # 3. Process large file (headless, faster)
-python3 tts_download_production.py your_large_file.txt
+python3 scripts/tts_download_production.py your_large_file.txt
 ```
 
 ## 📊 Expected Output
@@ -147,8 +147,8 @@ playwright install chromium
 
 ### Permission errors
 ```bash
-chmod +x playwright_tts_download.py
-chmod +x tts_download_production.py
+chmod +x scripts/playwright_tts_download.py
+chmod +x scripts/tts_download_production.py
 ```
 
 ## 💡 Key Differences from Original
@@ -175,7 +175,7 @@ If you still have issues:
 1. Run with `--no-headless` to see the browser
 2. Check the console output for specific errors
 3. Verify `playwright install chromium` completed successfully
-4. Try the simple test script first: `python3 playwright_tts_download.py`
+4. Try the simple test script first: `python3 scripts/playwright_tts_download.py`
 
 ---
 

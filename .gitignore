@@ -6,6 +6,7 @@
 !*.json
 !*.yml
 !*.yaml
+!*.md
 !*.toml
 !*.ini
 !*.cfg
@@ -63,19 +64,35 @@ session_report_*.json
 
 # The tracked root requirements file stays in git automatically.
 
+# Keep physical organization folders tracked
+!config/
+!config/**/*.txt
+!config/**/*.json
+!config/**/*.yml
+!config/**/*.yaml
+!docs/
+!docs/**/*.md
+!demo/
+!demo/inputs/
+!demo/inputs/**/*.txt
+
 # Generated folders and local outputs
 books/
 outetts/
 kukuro/
 kukuro1/
+demo/outputs/
 demo_outputs/
 debug_download/
 tts_output/
 tts_online_output/
+logs/
+outputs/
 audio/
 audio_tests/
 voice_tests/
 voices/
+assets/voices/
 test_output*/
 *_output/
 *_timed/
@@ -94,10 +111,12 @@ test_output*/
 **/* copy.py
 
 # Keep structured demo inputs visible even though they use .txt
+!demo/
+!demo/inputs/
+!demo/inputs/**/*.txt
 !demo_inputs/
 !demo_inputs/**/*.txt
 
 # Keep repo-level workspace organization docs/settings tracked
-!WORKSPACE_INDEX.md
 !.vscode/
 !.vscode/settings.json

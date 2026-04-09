@@ -26,7 +26,8 @@ except ImportError as e:
 
 # Configuration
 DEFAULT_LOCALE = "English (South Africa)"
-DEFAULT_VOICE_FILTER = "male"  # Will select first male voice
+DEFAULT_VOICE_NAME = "LukeNeural(Male)"
+DEFAULT_VOICE_FILTER = "male"  # Fallback only when the exact voice is unavailable
 TTS_URL = "https://www.text-to-speech.online/"
 CHUNK_SIZE = 5000  # Characters per chunk
 MAX_RETRIES = 3
@@ -37,9 +38,19 @@ DOWNLOAD_CAPTURE_TIMEOUT_MS = 180000
 class TTSDownloader:
     """Handles TTS generation and download using Playwright"""
 
-    def __init__(self, output_dir: Path, headless: bool = True):
+    def __init__(
+        self,
+        output_dir: Path,
+        headless: bool = True,
+        locale: str = DEFAULT_LOCALE,
+        voice_name: str = DEFAULT_VOICE_NAME,
+        voice_filter: str = DEFAULT_VOICE_FILTER,
+    ):
         self.output_dir = output_dir
         self.headless = headless
+        self.locale = locale
+        self.voice_name = voice_name
+        self.voice_filter = voice_filter
         self.playwright = None
         self.browser = None
         self.context = None
@@ -78,8 +89,9 @@ class TTSDownloader:
             (() => {
                 const originalCreateObjectURL = URL.createObjectURL.bind(URL);
                 URL.createObjectURL = function(blob) {
+                    const normalizedBlob = blob instanceof Blob ? blob : new Blob([blob], { type: 'audio/mpeg' });
                     window.__copilotTtsCapture = {
-                        blob,
+                        blob: normalizedBlob,
                         dataUrl: null,
                         filename: window.__copilotTtsCapture?.filename || null,
                         createdAt: Date.now()
@@ -92,7 +104,7 @@ class TTSDownloader:
                             dataUrl: reader.result
                         };
                     };
-                    reader.readAsDataURL(blob);
+                    reader.readAsDataURL(normalizedBlob);
 
                     return originalCreateObjectURL(blob);
                 };
@@ -190,6 +202,15 @@ class TTSDownloader:
             result = await self.page.evaluate(locale_js, locale)
             if result:
                 print(f"✅ Locale: {result}")
+                await self.page.wait_for_function(
+                    """
+                    () => {
+                        const selects = document.querySelectorAll('select');
+                        return selects.length >= 2 && selects[1].options.length > 0;
+                    }
+                    """,
+                    timeout=15000,
+                )
                 await asyncio.sleep(2)
                 return True
             else:
@@ -199,44 +220,75 @@ class TTSDownloader:
             print(f"❌ Locale error: {e}")
             return False
 
-    async def select_voice(self, voice_filter: str = DEFAULT_VOICE_FILTER):
+    async def select_voice(self, locale: str = DEFAULT_LOCALE, voice_name: str = DEFAULT_VOICE_NAME, voice_filter: str = DEFAULT_VOICE_FILTER):
         """Select voice from dropdown"""
         voice_js = """
-        (filter) => {
+        ({ preferredVoice, filter }) => {
             const selects = document.querySelectorAll('select');
             if (selects.length >= 2) {
                 const voiceSelect = selects[1];
-                const options = voiceSelect.options;
+                const options = Array.from(voiceSelect.options).map((option, index) => ({
+                    index,
+                    text: option.text.trim()
+                }));
 
-                // Try to find voice matching filter
-                for (let i = 0; i < options.length; i++) {
-                    const text = options[i].text.toLowerCase();
-                    if (text.includes(filter.toLowerCase())) {
-                        voiceSelect.selectedIndex = i;
-                        voiceSelect.dispatchEvent(new Event('change'));
-                        return options[i].text;
+                if (preferredVoice) {
+                    const exactOption = options.find((option) => option.text === preferredVoice);
+                    if (exactOption) {
+                        voiceSelect.selectedIndex = exactOption.index;
+                        voiceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                        return {
+                            selected: exactOption.text,
+                            mode: 'exact',
+                            available: options.map((option) => option.text)
+                        };
                     }
+                }
+
+                const normalizedFilter = (filter || '').toLowerCase();
+                const filteredOption = options.find((option) => {
+                    const text = option.text.toLowerCase();
+                    return normalizedFilter && text.includes(normalizedFilter) && !text.includes('female');
+                });
+                if (filteredOption) {
+                    voiceSelect.selectedIndex = filteredOption.index;
+                    voiceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                    return {
+                        selected: filteredOption.text,
+                        mode: 'filtered',
+                        available: options.map((option) => option.text)
+                    };
                 }
 
                 // Fallback to first option
                 if (options.length > 0) {
                     voiceSelect.selectedIndex = 0;
-                    voiceSelect.dispatchEvent(new Event('change'));
-                    return options[0].text;
+                    voiceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+                    return {
+                        selected: options[0].text,
+                        mode: 'fallback',
+                        available: options.map((option) => option.text)
+                    };
                 }
             }
-            return null;
+            return { selected: null, mode: null, available: [] };
         }
         """
 
         try:
-            result = await self.page.evaluate(voice_js, voice_filter)
-            if result:
-                print(f"✅ Voice: {result}")
+            result = await self.page.evaluate(
+                voice_js,
+                {
+                    "preferredVoice": voice_name,
+                    "filter": voice_filter,
+                },
+            )
+            if result and result.get("selected"):
+                print(f"✅ Voice: {result['selected']} ({result['mode']})")
                 await asyncio.sleep(2)
                 return True
             else:
-                print(f"⚠️ Could not select voice")
+                print(f"⚠️ Could not select voice for locale: {locale}")
                 return False
         except Exception as e:
             print(f"❌ Voice error: {e}")
@@ -301,13 +353,25 @@ class TTSDownloader:
     async def download_audio(self, chunk_index: int):
         """Download the generated audio file"""
         try:
-            # Wait for download button
-            await self.page.wait_for_selector(
-                'button:has-text("Download")',
-                timeout=30000,
-                state='visible'
+            await self.page.wait_for_function(
+                """
+                () => {
+                    const downloadButton = document.querySelector('#download')
+                        || Array.from(document.querySelectorAll('button')).find((button) =>
+                            button.textContent && button.textContent.toLowerCase().includes('download')
+                        );
+
+                    if (!downloadButton) {
+                        return false;
+                    }
+
+                    const label = (downloadButton.textContent || '').toLowerCase();
+                    return !downloadButton.disabled && !label.includes('downloading');
+                }
+                """,
+                timeout=DOWNLOAD_CAPTURE_TIMEOUT_MS,
             )
-            print("✅ Download button ready")
+            print("✅ Download button enabled")
             await asyncio.sleep(2)
 
             await self.page.evaluate(
@@ -318,8 +382,9 @@ class TTSDownloader:
                     if (!window.__copilotTtsCaptureWrapped) {
                         const originalCreateObjectURL = URL.createObjectURL.bind(URL);
                         URL.createObjectURL = function(blob) {
+                            const normalizedBlob = blob instanceof Blob ? blob : new Blob([blob], { type: 'audio/mpeg' });
                             window.__copilotTtsCapture = {
-                                blob,
+                                blob: normalizedBlob,
                                 dataUrl: null,
                                 filename: window.__copilotTtsCapture?.filename || null,
                                 createdAt: Date.now()
@@ -332,17 +397,17 @@ class TTSDownloader:
                                     dataUrl: reader.result
                                 };
                             };
-                            reader.readAsDataURL(blob);
+                            reader.readAsDataURL(normalizedBlob);
 
                             return originalCreateObjectURL(blob);
                         };
 
                         const originalAnchorClick = HTMLAnchorElement.prototype.click;
                         HTMLAnchorElement.prototype.click = function() {
-                            if (this.download && this.href && this.href.startsWith('blob:')) {
+                            if (this.download && this.href && (this.href.startsWith('blob:') || this.href.startsWith('data:'))) {
                                 window.__copilotTtsCapture = {
                                     blob: window.__copilotTtsCapture?.blob || null,
-                                    dataUrl: window.__copilotTtsCapture?.dataUrl || null,
+                                    dataUrl: this.href.startsWith('data:') ? this.href : window.__copilotTtsCapture?.dataUrl || null,
                                     filename: this.download,
                                     createdAt: window.__copilotTtsCapture?.createdAt || Date.now()
                                 };
@@ -357,8 +422,18 @@ class TTSDownloader:
                 """
             )
 
-            await self.page.click('button:has-text("Download")')
-            print("⬇️ Download synthesis started...")
+            target_path = self.output_dir / f"chunk_{chunk_index:04d}.mp3"
+            await self.page.evaluate(
+                """
+                () => {
+                    const downloadButton = document.querySelector('#download');
+                    if (downloadButton) {
+                        downloadButton.click();
+                    }
+                }
+                """
+            )
+            print("⬇️ Download click issued, waiting for in-page audio capture...")
 
             capture = await self.page.evaluate(
                 """
@@ -400,7 +475,6 @@ class TTSDownloader:
             audio_bytes = base64.b64decode(encoded_audio)
 
             # Save to specific path
-            target_path = self.output_dir / f"chunk_{chunk_index:04d}.mp3"
             target_path.write_bytes(audio_bytes)
 
             # Verify file
@@ -445,11 +519,11 @@ class TTSDownloader:
             await self.handle_consent()
 
             # Select locale
-            if not await self.select_locale():
+            if not await self.select_locale(self.locale):
                 raise Exception("Locale selection failed")
 
             # Select voice
-            if not await self.select_voice():
+            if not await self.select_voice(locale=self.locale, voice_name=self.voice_name, voice_filter=self.voice_filter):
                 raise Exception("Voice selection failed")
 
             # Enter text
@@ -527,6 +601,9 @@ async def main():
     parser.add_argument("-o", "--output", type=Path, default=Path("tts_output"), help="Output directory")
     parser.add_argument("--start-chunk", type=int, default=0, help="Start chunk index")
     parser.add_argument("--end-chunk", type=int, default=None, help="End chunk index")
+    parser.add_argument("--locale", default=DEFAULT_LOCALE, help="Locale label to select")
+    parser.add_argument("--voice-name", default=DEFAULT_VOICE_NAME, help="Exact voice label to prefer")
+    parser.add_argument("--voice-filter", default=DEFAULT_VOICE_FILTER, help="Fallback voice filter if the exact label is unavailable")
     parser.add_argument("--no-headless", action="store_true", help="Show browser window")
 
     args = parser.parse_args()
@@ -540,7 +617,13 @@ async def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     # Run downloader
-    downloader = TTSDownloader(args.output, headless=not args.no_headless)
+    downloader = TTSDownloader(
+        args.output,
+        headless=not args.no_headless,
+        locale=args.locale,
+        voice_name=args.voice_name,
+        voice_filter=args.voice_filter,
+    )
 
     try:
         await downloader.setup()

@@ -28,11 +28,15 @@ class Block:
     index: int
     kind: str
     text: str
+    source_text: str
     word_count: int
     top_y: int = 0
     height: int = 0
     start: float = 0.0
     end: float = 0.0
+
+
+SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
 
 
 def require_binary(name: str) -> str:
@@ -79,6 +83,7 @@ def parse_blocks(text: str) -> list[Block]:
                 index=index,
                 kind=kind,
                 text=block_text,
+                source_text=raw_block,
                 word_count=max(1, len(re.findall(r"\S+", block_text))),
             )
         )
@@ -105,6 +110,112 @@ def probe_audio_duration(audio_path: Path) -> float:
     if duration <= 0:
         raise RuntimeError(f"Audio duration must be positive, got {duration}")
     return duration
+
+
+def load_kokoro_chunk_texts(source_text: str) -> list[str]:
+    try:
+        from audioChunkedKukuro import LANG_CODE, improved_chunk_text
+    except Exception as exc:
+        raise RuntimeError(f"Could not import Kokoro chunker: {exc}") from exc
+
+    return [chunk_text for chunk_text, _ in improved_chunk_text(source_text, LANG_CODE)]
+
+
+def probe_kokoro_chunk_durations(segment_dir: Path) -> list[float]:
+    grouped_segments: dict[int, list[tuple[int, Path]]] = {}
+    for path in segment_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = SEGMENT_FILE_PATTERN.match(path.name)
+        if not match:
+            continue
+        chunk_index = int(match.group(1))
+        part_index = int(match.group(2))
+        grouped_segments.setdefault(chunk_index, []).append((part_index, path))
+
+    if not grouped_segments:
+        raise RuntimeError(f"No Kokoro segment files were found in {segment_dir}")
+
+    ordered_indices = sorted(grouped_segments)
+    durations: list[float] = []
+    for chunk_index in ordered_indices:
+        total_duration = 0.0
+        for _, path in sorted(grouped_segments[chunk_index], key=lambda item: item[0]):
+            total_duration += probe_audio_duration(path)
+        durations.append(total_duration)
+
+    return durations
+
+
+def build_block_spans(blocks: list[Block]) -> list[tuple[int, int, Block]]:
+    spans: list[tuple[int, int, Block]] = []
+    cursor = 0
+    for block in blocks:
+        start = cursor
+        end = start + len(block.source_text)
+        spans.append((start, end, block))
+        cursor = end + 2
+    return spans
+
+
+def locate_chunk_spans(normalized_text: str, chunk_texts: list[str]) -> list[tuple[int, int]]:
+    spans: list[tuple[int, int]] = []
+    search_start = 0
+    for chunk_text in chunk_texts:
+        chunk_start = normalized_text.find(chunk_text, search_start)
+        if chunk_start < 0:
+            raise RuntimeError("Could not map a Kokoro chunk back to the source document")
+        chunk_end = chunk_start + len(chunk_text)
+        spans.append((chunk_start, chunk_end))
+        search_start = chunk_end
+    return spans
+
+
+def resolve_scroll_target(offset: int, block_spans: list[tuple[int, int, Block]], viewport_height: int, max_scroll: float) -> float:
+    if not block_spans:
+        return 0.0
+
+    for start, end, block in block_spans:
+        if start <= offset <= end:
+            if end <= start:
+                ratio = 0.0
+            else:
+                ratio = (offset - start) / float(end - start)
+            raw_target = float(block.top_y + int(block.height * ratio) - int(viewport_height * 0.18))
+            return min(max(raw_target, 0.0), max_scroll)
+
+    if offset < block_spans[0][0]:
+        return 0.0
+    return max_scroll
+
+
+def build_exact_scroll_anchors(blocks: list[Block], source_text: str, chunk_texts: list[str], chunk_durations: list[float], document_height: int, viewport_height: int, duration: float) -> list[tuple[float, float]]:
+    if len(chunk_texts) != len(chunk_durations):
+        raise RuntimeError(
+            f"Kokoro chunk count ({len(chunk_texts)}) does not match audio chunk count ({len(chunk_durations)})"
+        )
+
+    normalized_text = normalize_text(source_text)
+    block_spans = build_block_spans(blocks)
+    chunk_spans = locate_chunk_spans(normalized_text, chunk_texts)
+    max_scroll = max(0.0, float(document_height - viewport_height))
+
+    anchors: list[tuple[float, float]] = [(0.0, 0.0)]
+    cursor = 0.0
+    for index in range(1, len(chunk_spans)):
+        cursor += chunk_durations[index - 1]
+        target = resolve_scroll_target(chunk_spans[index][0], block_spans, viewport_height, max_scroll)
+        anchors.append((cursor, target))
+
+    anchors.append((duration, max_scroll))
+
+    collapsed: list[tuple[float, float]] = []
+    for time_value, y_value in anchors:
+        if collapsed and abs(collapsed[-1][0] - time_value) < 0.01:
+            collapsed[-1] = (time_value, y_value)
+        else:
+            collapsed.append((time_value, y_value))
+    return collapsed
 
 
 def assign_block_timing(blocks: list[Block], total_duration: float) -> None:
@@ -356,6 +467,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--paragraph-size", type=int, default=36, help="Paragraph font size")
     parser.add_argument("--heading-size", type=int, default=58, help="Heading font size")
     parser.add_argument("--seed", type=int, default=13, help="Random seed for paper texture")
+    parser.add_argument(
+        "--kokoro-segment-dir",
+        type=Path,
+        help="Directory containing Kokoro segment_<chunk>_<part>.wav files to drive scroll timing from real chunk durations",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate assets")
     return parser.parse_args()
 
@@ -369,11 +485,25 @@ def main() -> int:
     if not args.text.exists():
         print(f"Text file not found: {args.text}", file=sys.stderr)
         return 1
+    if args.kokoro_segment_dir and not args.kokoro_segment_dir.exists():
+        print(f"Kokoro segment directory not found: {args.kokoro_segment_dir}", file=sys.stderr)
+        return 1
+
+    source_text = read_text_file(args.text)
 
     try:
         duration = probe_audio_duration(args.audio)
-        blocks = parse_blocks(read_text_file(args.text))
-        assign_block_timing(blocks, duration)
+        blocks = parse_blocks(source_text)
+        exact_timing_payload = None
+        if args.kokoro_segment_dir:
+            chunk_texts = load_kokoro_chunk_texts(source_text)
+            chunk_durations = probe_kokoro_chunk_durations(args.kokoro_segment_dir)
+            exact_timing_payload = {
+                "chunk_texts": chunk_texts,
+                "chunk_durations": chunk_durations,
+            }
+        else:
+            assign_block_timing(blocks, duration)
     except Exception as exc:
         print(f"Preparation failed: {exc}", file=sys.stderr)
         return 1
@@ -403,13 +533,25 @@ def main() -> int:
             heading_size=args.heading_size,
             seed=args.seed,
         )
-        anchors = build_scroll_anchors(blocks, document_height=document_height, viewport_height=args.height, duration=duration)
+        if exact_timing_payload:
+            anchors = build_exact_scroll_anchors(
+                blocks,
+                source_text=source_text,
+                chunk_texts=exact_timing_payload["chunk_texts"],
+                chunk_durations=exact_timing_payload["chunk_durations"],
+                document_height=document_height,
+                viewport_height=args.height,
+                duration=duration,
+            )
+        else:
+            anchors = build_scroll_anchors(blocks, document_height=document_height, viewport_height=args.height, duration=duration)
         scroll_expression = build_scroll_expression(anchors, max_scroll=max(0.0, float(document_height - args.height)))
         metadata_path.write_text(
             json.dumps(
                 {
                     "duration": duration,
                     "document_height": document_height,
+                    "timing_mode": "kokoro_segments" if exact_timing_payload else "weighted_blocks",
                     "anchors": anchors,
                     "blocks": [asdict(block) for block in blocks],
                 },
