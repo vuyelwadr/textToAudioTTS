@@ -1,12 +1,26 @@
-/books
-/venv
-/outetts
-/kukuro
-/kukuro1
+# Keep the working tree source-focused by default.
+# Untracked files stay hidden unless they look like code or project config.
+*
+!*/
+!*.py
+!*.json
+!*.yml
+!*.yaml
+!*.toml
+!*.ini
+!*.cfg
+!*.gitignore
 
-*.wav
-*.txt
-*.pdf
+# Local environments and editor folders
+.env
+.env/
+.venv/
+venv/
+.vscode/
+.idea/
+.claude/
+.DS_Store
+**/.DS_Store
 
 # Python cache
 __pycache__/
@@ -14,8 +28,66 @@ __pycache__/
 *.pyo
 *.pyd
 .Python
+.lprof/
 
-# Playwright/Testing
+# Generated audio, video, and media assets
+*.wav
+*.mp3
+*.m4a
+*.aac
+*.flac
+*.ogg
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.srt
+*.vtt
+*.ass
+*.pdf
+*.pptx
+*.png
+*.jpg
+*.jpeg
+*.webp
+
+# Generated text and reports
+*.txt
+*.csv
+*.tsv
+*.log
+progress.json
+processing_plan.json
+*_manifest.json
+session_report_*.json
+
+# The tracked root requirements file stays in git automatically.
+
+# Generated folders and local outputs
+books/
+outetts/
+kukuro/
+kukuro1/
 debug_download/
 tts_output/
 tts_online_output/
+audio/
+audio_tests/
+voice_tests/
+voices/
+test_output*/
+*_output/
+*_timed/
+**/debug_download/
+**/tts_output/
+**/tts_online_output/
+**/audio/
+**/test_output/
+**/test_v2_output/
+**/indaba_debug/
+**/indaba2/
+**/*_output/
+**/*_timed/
+
+# Disposable local backups
+**/* copy.py
