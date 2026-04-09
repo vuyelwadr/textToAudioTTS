@@ -20,6 +20,8 @@ import tempfile
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
+import numpy as np
+import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
 
@@ -34,6 +36,36 @@ class Block:
     height: int = 0
     start: float = 0.0
     end: float = 0.0
+
+
+@dataclass
+class Chapter:
+    index: int
+    title: str
+    start_offset: int
+    end_offset: int
+    start_block_index: int
+    end_block_index: int
+
+
+@dataclass
+class ChunkTiming:
+    chunk_index: int
+    start_offset: int
+    end_offset: int
+    chapter_index: int
+    start_time: float
+    end_time: float
+
+
+@dataclass
+class ChapterPause:
+    chapter_index: int
+    previous_chapter_index: int
+    gap_start: float
+    end_hold_end: float
+    transition_end: float
+    chapter_audio_start: float
 
 
 SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
@@ -53,10 +85,15 @@ def read_text_file(path: Path) -> str:
 def normalize_text(text: str) -> str:
     text = text.replace("\r\n", "\n")
     text = text.replace("\r", "\n")
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    text = re.sub(r"(?<![.!?])\n", " ", text)
-    text = re.sub(r"[ \t]+", " ", text)
-    return text.strip()
+    raw_blocks = [part.strip() for part in re.split(r"\n\s*\n+", text) if part.strip()]
+
+    normalized_blocks: list[str] = []
+    for raw_block in raw_blocks:
+        normalized_block = re.sub(r"\s*\n\s*", " ", raw_block)
+        normalized_block = re.sub(r"[ \t]+", " ", normalized_block)
+        normalized_blocks.append(normalized_block.strip())
+
+    return "\n\n".join(normalized_blocks)
 
 
 def is_heading_block(text: str) -> bool:
@@ -121,7 +158,7 @@ def load_kokoro_chunk_texts(source_text: str) -> list[str]:
     return [chunk_text for chunk_text, _ in improved_chunk_text(source_text, LANG_CODE)]
 
 
-def probe_kokoro_chunk_durations(segment_dir: Path) -> list[float]:
+def load_kokoro_segment_groups(segment_dir: Path) -> dict[int, list[Path]]:
     grouped_segments: dict[int, list[tuple[int, Path]]] = {}
     for path in segment_dir.iterdir():
         if not path.is_file():
@@ -136,11 +173,18 @@ def probe_kokoro_chunk_durations(segment_dir: Path) -> list[float]:
     if not grouped_segments:
         raise RuntimeError(f"No Kokoro segment files were found in {segment_dir}")
 
-    ordered_indices = sorted(grouped_segments)
+    ordered_groups: dict[int, list[Path]] = {}
+    for chunk_index in sorted(grouped_segments):
+        ordered_groups[chunk_index] = [path for _, path in sorted(grouped_segments[chunk_index], key=lambda item: item[0])]
+
+    return ordered_groups
+
+
+def probe_kokoro_chunk_durations(segment_groups: dict[int, list[Path]]) -> list[float]:
     durations: list[float] = []
-    for chunk_index in ordered_indices:
+    for chunk_index in sorted(segment_groups):
         total_duration = 0.0
-        for _, path in sorted(grouped_segments[chunk_index], key=lambda item: item[0]):
+        for path in segment_groups[chunk_index]:
             total_duration += probe_audio_duration(path)
         durations.append(total_duration)
 
@@ -158,6 +202,48 @@ def build_block_spans(blocks: list[Block]) -> list[tuple[int, int, Block]]:
     return spans
 
 
+def build_chapters(block_spans: list[tuple[int, int, Block]]) -> list[Chapter]:
+    chapters: list[Chapter] = []
+    current_chapter: Chapter | None = None
+
+    for start_offset, end_offset, block in block_spans:
+        if block.kind == "heading" or current_chapter is None:
+            if current_chapter is not None:
+                chapters.append(current_chapter)
+
+            title = block.text if block.kind == "heading" else f"Section {len(chapters) + 1}"
+            current_chapter = Chapter(
+                index=len(chapters),
+                title=title,
+                start_offset=start_offset,
+                end_offset=end_offset,
+                start_block_index=block.index,
+                end_block_index=block.index,
+            )
+
+        current_chapter.end_offset = end_offset
+        current_chapter.end_block_index = block.index
+
+    if current_chapter is not None:
+        chapters.append(current_chapter)
+
+    return chapters
+
+
+def find_chapter_index(chapters: list[Chapter], offset: int) -> int:
+    if not chapters:
+        return 0
+
+    for chapter in chapters:
+        if chapter.start_offset <= offset <= chapter.end_offset:
+            return chapter.index
+
+    if offset < chapters[0].start_offset:
+        return chapters[0].index
+
+    return chapters[-1].index
+
+
 def locate_chunk_spans(normalized_text: str, chunk_texts: list[str]) -> list[tuple[int, int]]:
     spans: list[tuple[int, int]] = []
     search_start = 0
@@ -171,7 +257,79 @@ def locate_chunk_spans(normalized_text: str, chunk_texts: list[str]) -> list[tup
     return spans
 
 
-def resolve_scroll_target(offset: int, block_spans: list[tuple[int, int, Block]], viewport_height: int, max_scroll: float) -> float:
+def build_chunk_timeline(
+    chunk_indices: list[int],
+    chunk_spans: list[tuple[int, int]],
+    chunk_durations: list[float],
+    chapters: list[Chapter],
+    chapter_end_hold: float,
+    chapter_transition: float,
+    chapter_start_hold: float,
+) -> tuple[list[ChunkTiming], list[ChapterPause], float]:
+    if not (len(chunk_indices) == len(chunk_spans) == len(chunk_durations)):
+        raise RuntimeError("Chunk indices, spans, and durations must have matching lengths")
+
+    chunk_timings: list[ChunkTiming] = []
+    chapter_pauses: list[ChapterPause] = []
+    cursor = 0.0
+    previous_chapter_index: int | None = None
+
+    for chunk_index, (start_offset, end_offset), duration in zip(chunk_indices, chunk_spans, chunk_durations):
+        chapter_index = find_chapter_index(chapters, int((start_offset + end_offset) / 2))
+
+        if previous_chapter_index is not None and chapter_index != previous_chapter_index:
+            gap_start = cursor
+            end_hold_end = gap_start + chapter_end_hold
+            transition_end = end_hold_end + chapter_transition
+            chapter_audio_start = transition_end + chapter_start_hold
+            chapter_pauses.append(
+                ChapterPause(
+                    chapter_index=chapter_index,
+                    previous_chapter_index=previous_chapter_index,
+                    gap_start=gap_start,
+                    end_hold_end=end_hold_end,
+                    transition_end=transition_end,
+                    chapter_audio_start=chapter_audio_start,
+                )
+            )
+            cursor = chapter_audio_start
+
+        chunk_start_time = cursor
+        chunk_end_time = chunk_start_time + duration
+        chunk_timings.append(
+            ChunkTiming(
+                chunk_index=chunk_index,
+                start_offset=start_offset,
+                end_offset=end_offset,
+                chapter_index=chapter_index,
+                start_time=chunk_start_time,
+                end_time=chunk_end_time,
+            )
+        )
+        cursor = chunk_end_time
+        previous_chapter_index = chapter_index
+
+    return chunk_timings, chapter_pauses, cursor
+
+
+def build_chapter_chunk_boundaries(chunk_timings: list[ChunkTiming]) -> tuple[dict[int, int], dict[int, int]]:
+    first_chunks: dict[int, int] = {}
+    last_chunks: dict[int, int] = {}
+
+    for chunk_timing in chunk_timings:
+        first_chunks.setdefault(chunk_timing.chapter_index, chunk_timing.chunk_index)
+        last_chunks[chunk_timing.chapter_index] = chunk_timing.chunk_index
+
+    return first_chunks, last_chunks
+
+
+def resolve_scroll_target(
+    offset: int,
+    block_spans: list[tuple[int, int, Block]],
+    viewport_height: int,
+    max_scroll: float,
+    focus_line_ratio: float,
+) -> float:
     if not block_spans:
         return 0.0
 
@@ -181,7 +339,7 @@ def resolve_scroll_target(offset: int, block_spans: list[tuple[int, int, Block]]
                 ratio = 0.0
             else:
                 ratio = (offset - start) / float(end - start)
-            raw_target = float(block.top_y + int(block.height * ratio) - int(viewport_height * 0.18))
+            raw_target = float(block.top_y + int(block.height * ratio) - int(viewport_height * focus_line_ratio))
             return min(max(raw_target, 0.0), max_scroll)
 
     if offset < block_spans[0][0]:
@@ -189,33 +347,156 @@ def resolve_scroll_target(offset: int, block_spans: list[tuple[int, int, Block]]
     return max_scroll
 
 
-def build_exact_scroll_anchors(blocks: list[Block], source_text: str, chunk_texts: list[str], chunk_durations: list[float], document_height: int, viewport_height: int, duration: float) -> list[tuple[float, float]]:
-    if len(chunk_texts) != len(chunk_durations):
-        raise RuntimeError(
-            f"Kokoro chunk count ({len(chunk_texts)}) does not match audio chunk count ({len(chunk_durations)})"
-        )
+def resolve_chapter_start_target(
+    chapter: Chapter,
+    blocks: list[Block],
+    viewport_height: int,
+    max_scroll: float,
+    chapter_top_margin_ratio: float,
+) -> float:
+    start_block = blocks[chapter.start_block_index]
+    raw_target = float(start_block.top_y - int(viewport_height * chapter_top_margin_ratio))
+    return min(max(raw_target, 0.0), max_scroll)
 
-    normalized_text = normalize_text(source_text)
-    block_spans = build_block_spans(blocks)
-    chunk_spans = locate_chunk_spans(normalized_text, chunk_texts)
-    max_scroll = max(0.0, float(document_height - viewport_height))
 
-    anchors: list[tuple[float, float]] = [(0.0, 0.0)]
-    cursor = 0.0
-    for index in range(1, len(chunk_spans)):
-        cursor += chunk_durations[index - 1]
-        target = resolve_scroll_target(chunk_spans[index][0], block_spans, viewport_height, max_scroll)
-        anchors.append((cursor, target))
+def resolve_chapter_end_target(chapter: Chapter, blocks: list[Block], viewport_height: int, max_scroll: float) -> float:
+    end_block = blocks[chapter.end_block_index]
+    raw_target = float(end_block.top_y + end_block.height - viewport_height)
+    return min(max(raw_target, 0.0), max_scroll)
 
-    anchors.append((duration, max_scroll))
 
+def collapse_anchors(anchors: list[tuple[float, float]]) -> list[tuple[float, float]]:
     collapsed: list[tuple[float, float]] = []
     for time_value, y_value in anchors:
         if collapsed and abs(collapsed[-1][0] - time_value) < 0.01:
             collapsed[-1] = (time_value, y_value)
+        elif collapsed and abs(collapsed[-1][1] - y_value) < 0.5 and abs(collapsed[-1][0] - time_value) < 0.15:
+            collapsed[-1] = (time_value, y_value)
         else:
             collapsed.append((time_value, y_value))
     return collapsed
+
+
+def build_exact_scroll_anchors(
+    blocks: list[Block],
+    chunk_spans: list[tuple[int, int]],
+    chunk_timings: list[ChunkTiming],
+    chapters: list[Chapter],
+    chapter_pauses: list[ChapterPause],
+    document_height: int,
+    viewport_height: int,
+    focus_line_ratio: float,
+    chapter_top_margin_ratio: float,
+) -> list[tuple[float, float]]:
+    block_spans = build_block_spans(blocks)
+    max_scroll = max(0.0, float(document_height - viewport_height))
+    first_chunks, last_chunks = build_chapter_chunk_boundaries(chunk_timings)
+    pause_by_chapter = {pause.chapter_index: pause for pause in chapter_pauses}
+
+    anchors: list[tuple[float, float]] = [(0.0, 0.0)]
+    for chunk_timing, chunk_span in zip(chunk_timings, chunk_spans):
+        chapter = chapters[chunk_timing.chapter_index]
+        chapter_start_target = resolve_chapter_start_target(
+            chapter,
+            blocks,
+            viewport_height,
+            max_scroll,
+            chapter_top_margin_ratio,
+        )
+        chapter_end_target = resolve_chapter_end_target(chapter, blocks, viewport_height, max_scroll)
+
+        chapter_pause = pause_by_chapter.get(chunk_timing.chapter_index)
+        if chapter_pause is not None and first_chunks.get(chunk_timing.chapter_index) == chunk_timing.chunk_index:
+            previous_chapter = chapters[chapter_pause.previous_chapter_index]
+            previous_end_target = resolve_chapter_end_target(previous_chapter, blocks, viewport_height, max_scroll)
+            anchors.extend(
+                [
+                    (chapter_pause.gap_start, previous_end_target),
+                    (chapter_pause.end_hold_end, previous_end_target),
+                    (chapter_pause.transition_end, chapter_start_target),
+                    (chapter_pause.chapter_audio_start, chapter_start_target),
+                ]
+            )
+
+        start_target = resolve_scroll_target(
+            chunk_span[0],
+            block_spans,
+            viewport_height,
+            max_scroll,
+            focus_line_ratio,
+        )
+        end_target = resolve_scroll_target(
+            chunk_span[1],
+            block_spans,
+            viewport_height,
+            max_scroll,
+            focus_line_ratio,
+        )
+
+        if first_chunks.get(chunk_timing.chapter_index) == chunk_timing.chunk_index:
+            start_target = chapter_start_target
+            end_target = max(end_target, chapter_start_target)
+
+        if last_chunks.get(chunk_timing.chapter_index) == chunk_timing.chunk_index:
+            end_target = chapter_end_target
+
+        anchors.append((chunk_timing.start_time, start_target))
+        anchors.append((chunk_timing.end_time, end_target))
+
+    if chunk_timings:
+        last_chapter = chapters[chunk_timings[-1].chapter_index]
+        anchors.append((chunk_timings[-1].end_time, resolve_chapter_end_target(last_chapter, blocks, viewport_height, max_scroll)))
+
+    return collapse_anchors(anchors)
+
+
+def make_silence(duration: float, sample_rate: int, template_audio: np.ndarray) -> np.ndarray:
+    sample_count = max(1, int(round(duration * sample_rate)))
+    if template_audio.ndim == 1:
+        return np.zeros(sample_count, dtype=template_audio.dtype)
+    return np.zeros((sample_count, template_audio.shape[1]), dtype=template_audio.dtype)
+
+
+def build_chapter_pause_audio(
+    segment_groups: dict[int, list[Path]],
+    chunk_timings: list[ChunkTiming],
+    chapter_pauses: list[ChapterPause],
+    output_path: Path,
+) -> Path:
+    pause_by_chapter = {pause.chapter_index: pause for pause in chapter_pauses}
+    inserted_chapter_pauses: set[int] = set()
+    audio_segments: list[np.ndarray] = []
+    sample_rate: int | None = None
+    template_audio: np.ndarray | None = None
+
+    for chunk_timing in chunk_timings:
+        chapter_pause = pause_by_chapter.get(chunk_timing.chapter_index)
+        if chapter_pause and chunk_timing.chapter_index not in inserted_chapter_pauses:
+            if sample_rate is None or template_audio is None:
+                raise RuntimeError("Cannot insert chapter pauses before determining the audio format")
+            pause_duration = chapter_pause.chapter_audio_start - chapter_pause.gap_start
+            audio_segments.append(make_silence(pause_duration, sample_rate, template_audio))
+            inserted_chapter_pauses.add(chunk_timing.chapter_index)
+
+        for segment_path in segment_groups[chunk_timing.chunk_index]:
+            audio_data, segment_sample_rate = sf.read(segment_path)
+            if sample_rate is None:
+                sample_rate = segment_sample_rate
+            elif segment_sample_rate != sample_rate:
+                raise RuntimeError(
+                    f"Segment {segment_path} uses sample rate {segment_sample_rate}, expected {sample_rate}"
+                )
+
+            template_audio = audio_data
+            audio_segments.append(audio_data)
+
+    if not audio_segments or sample_rate is None:
+        raise RuntimeError("No audio segments were available to assemble a chapter-paused track")
+
+    combined_audio = np.concatenate(audio_segments, axis=0)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(output_path, combined_audio, sample_rate)
+    return output_path
 
 
 def assign_block_timing(blocks: list[Block], total_duration: float) -> None:
@@ -388,11 +669,17 @@ def render_document_image(path: Path, blocks: list[Block], width: int, viewport_
     return total_height
 
 
-def build_scroll_anchors(blocks: list[Block], document_height: int, viewport_height: int, duration: float) -> list[tuple[float, float]]:
+def build_scroll_anchors(
+    blocks: list[Block],
+    document_height: int,
+    viewport_height: int,
+    duration: float,
+    focus_line_ratio: float,
+) -> list[tuple[float, float]]:
     max_scroll = max(0.0, float(document_height - viewport_height))
     anchors: list[tuple[float, float]] = [(0.0, 0.0)]
     for block in blocks:
-        target = min(max(float(block.top_y - int(viewport_height * 0.18)), 0.0), max_scroll)
+        target = min(max(float(block.top_y - int(viewport_height * focus_line_ratio)), 0.0), max_scroll)
         anchors.append((block.start, target))
     anchors.append((duration, max_scroll))
 
@@ -462,7 +749,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
     parser.add_argument("--width", type=int, default=1280, help="Viewport width")
     parser.add_argument("--height", type=int, default=720, help="Viewport height")
-    parser.add_argument("--fps", type=int, default=12, help="Output frames per second")
+    parser.add_argument("--fps", type=int, default=24, help="Output frames per second")
     parser.add_argument("--font", default="Georgia", help="Document font name")
     parser.add_argument("--paragraph-size", type=int, default=36, help="Paragraph font size")
     parser.add_argument("--heading-size", type=int, default=58, help="Heading font size")
@@ -471,6 +758,41 @@ def parse_args() -> argparse.Namespace:
         "--kokoro-segment-dir",
         type=Path,
         help="Directory containing Kokoro segment_<chunk>_<part>.wav files to drive scroll timing from real chunk durations",
+    )
+    parser.add_argument(
+        "--focus-line-ratio",
+        type=float,
+        default=0.62,
+        help="Vertical placement of the active reading line as a fraction of the viewport height",
+    )
+    parser.add_argument(
+        "--chapter-top-margin-ratio",
+        type=float,
+        default=0.16,
+        help="Top margin used when settling onto a fresh chapter heading",
+    )
+    parser.add_argument(
+        "--chapter-end-hold",
+        type=float,
+        default=3.0,
+        help="Seconds to hold on the finished chapter page before transitioning to the next chapter",
+    )
+    parser.add_argument(
+        "--chapter-transition",
+        type=float,
+        default=0.6,
+        help="Seconds used for the visual move from the old chapter page to the next chapter heading",
+    )
+    parser.add_argument(
+        "--chapter-start-hold",
+        type=float,
+        default=2.0,
+        help="Seconds to hold on the new chapter heading before audio resumes",
+    )
+    parser.add_argument(
+        "--chapter-audio-output",
+        type=Path,
+        help="Optional path for the silence-padded chapter audio assembled from existing Kokoro segments",
     )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate assets")
     return parser.parse_args()
@@ -488,21 +810,41 @@ def main() -> int:
     if args.kokoro_segment_dir and not args.kokoro_segment_dir.exists():
         print(f"Kokoro segment directory not found: {args.kokoro_segment_dir}", file=sys.stderr)
         return 1
-
     source_text = read_text_file(args.text)
 
     try:
-        duration = probe_audio_duration(args.audio)
         blocks = parse_blocks(source_text)
         exact_timing_payload = None
         if args.kokoro_segment_dir:
+            segment_groups = load_kokoro_segment_groups(args.kokoro_segment_dir)
             chunk_texts = load_kokoro_chunk_texts(source_text)
-            chunk_durations = probe_kokoro_chunk_durations(args.kokoro_segment_dir)
+            ordered_chunk_indices = sorted(segment_groups)
+            if len(chunk_texts) != len(ordered_chunk_indices):
+                raise RuntimeError(
+                    f"Kokoro chunk count ({len(chunk_texts)}) does not match segment group count ({len(ordered_chunk_indices)})"
+                )
+            chunk_durations = probe_kokoro_chunk_durations(segment_groups)
+            block_spans = build_block_spans(blocks)
+            chapters = build_chapters(block_spans)
+            chunk_spans = locate_chunk_spans(normalize_text(source_text), chunk_texts)
+            chunk_timings, chapter_pauses, duration = build_chunk_timeline(
+                ordered_chunk_indices,
+                chunk_spans,
+                chunk_durations,
+                chapters,
+                args.chapter_end_hold,
+                args.chapter_transition,
+                args.chapter_start_hold,
+            )
             exact_timing_payload = {
-                "chunk_texts": chunk_texts,
-                "chunk_durations": chunk_durations,
+                "segment_groups": segment_groups,
+                "chunk_spans": chunk_spans,
+                "chunk_timings": chunk_timings,
+                "chapters": chapters,
+                "chapter_pauses": chapter_pauses,
             }
         else:
+            duration = probe_audio_duration(args.audio)
             assign_block_timing(blocks, duration)
     except Exception as exc:
         print(f"Preparation failed: {exc}", file=sys.stderr)
@@ -521,8 +863,19 @@ def main() -> int:
 
     document_path = temp_dir_path / "document.png"
     metadata_path = temp_dir_path / "scroll_map.json"
+    render_audio_path = args.audio
 
     try:
+        if exact_timing_payload and exact_timing_payload["chapter_pauses"]:
+            render_audio_path = args.chapter_audio_output or (temp_dir_path / "chapter_pause_audio.wav")
+            build_chapter_pause_audio(
+                exact_timing_payload["segment_groups"],
+                exact_timing_payload["chunk_timings"],
+                exact_timing_payload["chapter_pauses"],
+                render_audio_path,
+            )
+            duration = probe_audio_duration(render_audio_path)
+
         document_height = render_document_image(
             path=document_path,
             blocks=blocks,
@@ -536,30 +889,52 @@ def main() -> int:
         if exact_timing_payload:
             anchors = build_exact_scroll_anchors(
                 blocks,
-                source_text=source_text,
-                chunk_texts=exact_timing_payload["chunk_texts"],
-                chunk_durations=exact_timing_payload["chunk_durations"],
+                chunk_spans=exact_timing_payload["chunk_spans"],
+                chunk_timings=exact_timing_payload["chunk_timings"],
+                chapters=exact_timing_payload["chapters"],
+                chapter_pauses=exact_timing_payload["chapter_pauses"],
+                document_height=document_height,
+                viewport_height=args.height,
+                focus_line_ratio=args.focus_line_ratio,
+                chapter_top_margin_ratio=args.chapter_top_margin_ratio,
+            )
+        else:
+            anchors = build_scroll_anchors(
+                blocks,
                 document_height=document_height,
                 viewport_height=args.height,
                 duration=duration,
+                focus_line_ratio=args.focus_line_ratio,
             )
-        else:
-            anchors = build_scroll_anchors(blocks, document_height=document_height, viewport_height=args.height, duration=duration)
         scroll_expression = build_scroll_expression(anchors, max_scroll=max(0.0, float(document_height - args.height)))
         metadata_path.write_text(
             json.dumps(
                 {
                     "duration": duration,
                     "document_height": document_height,
-                    "timing_mode": "kokoro_segments" if exact_timing_payload else "weighted_blocks",
+                    "audio_path": str(render_audio_path),
+                    "timing_mode": (
+                        "kokoro_segments_chapter_paused"
+                        if exact_timing_payload and exact_timing_payload["chapter_pauses"]
+                        else "kokoro_segments"
+                        if exact_timing_payload
+                        else "weighted_blocks"
+                    ),
+                    "focus_line_ratio": args.focus_line_ratio,
+                    "chapter_top_margin_ratio": args.chapter_top_margin_ratio,
+                    "chapter_end_hold": args.chapter_end_hold,
+                    "chapter_transition": args.chapter_transition,
+                    "chapter_start_hold": args.chapter_start_hold,
                     "anchors": anchors,
                     "blocks": [asdict(block) for block in blocks],
+                    "chapters": [asdict(chapter) for chapter in exact_timing_payload["chapters"]] if exact_timing_payload else [],
+                    "chapter_pauses": [asdict(chapter_pause) for chapter_pause in exact_timing_payload["chapter_pauses"]] if exact_timing_payload else [],
                 },
                 indent=2,
             ),
             encoding="utf-8",
         )
-        render_video(document_path, args.audio, args.output, args.width, args.height, duration, args.fps, scroll_expression)
+        render_video(document_path, render_audio_path, args.output, args.width, args.height, duration, args.fps, scroll_expression)
     except subprocess.CalledProcessError as exc:
         print(f"ffmpeg failed with exit code {exc.returncode}", file=sys.stderr)
         return exc.returncode or 1
