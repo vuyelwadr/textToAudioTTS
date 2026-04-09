@@ -36,8 +36,8 @@ fastapi==0.120.0
 ffmpy==0.6.4
 filelock==3.20.0
 fire==0.7.1
-# Editable install with no version control (fish-speech==0.1.0)
--e /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/fish-speech
+# Local editable install. Clone the fish-speech repo into ./fish-speech before using this line.
+-e ./fish-speech
 flatbuffers==25.9.23
 flatten-dict==0.4.2
 fonttools==4.60.1

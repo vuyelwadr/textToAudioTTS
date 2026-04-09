@@ -5,11 +5,17 @@ Test script for the text chunking adapter
 
 import sys
 import os
+from pathlib import Path
 
 # Add current directory to path to import the adapter
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 
 from textChunkingAdapter import WebTTSChunker
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+INDABA_DIR = REPO_ROOT / "library" / "credoMutwa" / "indaba"
+DEFAULT_INPUT_FILE = INDABA_DIR / "indaba1.1.txt"
+DEFAULT_OUTPUT_DIR = INDABA_DIR / "ttsOnline"
 
 def test_chunking():
     """
@@ -19,8 +25,8 @@ def test_chunking():
     print("=" * 50)
     
     # Configuration
-    input_file = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/indaba1.1.txt"
-    output_dir = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/ttsOnline"
+    input_file = str(DEFAULT_INPUT_FILE)
+    output_dir = str(DEFAULT_OUTPUT_DIR)
     
     if not os.path.exists(input_file):
         print(f"ERROR: Input file not found: {input_file}")

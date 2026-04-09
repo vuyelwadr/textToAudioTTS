@@ -8,9 +8,15 @@ import os
 import re
 import json
 import time
+from pathlib import Path
 from typing import List, Dict, Tuple, Optional
 from datetime import datetime
 import hashlib
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+INDABA_DIR = REPO_ROOT / "library" / "credoMutwa" / "indaba"
+DEFAULT_INPUT_FILE = INDABA_DIR / "indaba1.1.txt"
+DEFAULT_OUTPUT_DIR = INDABA_DIR / "ttsOnline"
 
 class WebTTSChunker:
     """
@@ -387,8 +393,8 @@ def main():
     Main function to process the indaba1.1.txt file
     """
     # Configuration
-    input_file = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/indaba1.1.txt"
-    output_dir = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/ttsOnline"
+    input_file = str(DEFAULT_INPUT_FILE)
+    output_dir = str(DEFAULT_OUTPUT_DIR)
     
     # Initialize chunker with web-optimized settings
     chunker = WebTTSChunker(

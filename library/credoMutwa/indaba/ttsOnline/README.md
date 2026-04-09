@@ -40,7 +40,7 @@ brew install chromedriver
 
 1. **Install dependencies**:
    ```bash
-   cd /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/credoMutwa/indaba/ttsOnline
+   cd /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/ttsOnline
    pip install -r requirements.txt
    ```
 
@@ -132,7 +132,7 @@ The script generates several output files:
 
 ### Full Processing
 ```bash
-cd /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/credoMutwa/indaba/ttsOnline
+cd /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/ttsOnline
 python ttsOnline_automation.py ../indaba1.1.txt
 ```
 

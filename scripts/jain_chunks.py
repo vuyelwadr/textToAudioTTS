@@ -9,6 +9,9 @@ import torch
 from pathlib import Path
 import torchaudio
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_INPUT_DIR = REPO_ROOT / "library" / "credoMutwa" / "indaba" / "indaba1.2_rich_miller_optimized_output"
+
 def join_audio_chunks(input_dir, output_file="rich_miller_complete_audiobook.wav"):
     """Join all audio chunks into one file using torchaudio"""
 
@@ -76,7 +79,7 @@ def join_audio_chunks(input_dir, output_file="rich_miller_complete_audiobook.wav
 
 if __name__ == "__main__":
     # Directory with the optimized chunks
-    input_dir = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/indaba1.2_rich_miller_optimized_output"
+    input_dir = str(DEFAULT_INPUT_DIR)
 
     # Output file in the same directory
     output_file = os.path.join(input_dir, "rich_miller_complete_audiobook1.2.wav")

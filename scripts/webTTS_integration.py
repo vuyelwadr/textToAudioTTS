@@ -8,9 +8,15 @@ import os
 import json
 import time
 import threading
+from pathlib import Path
 from typing import Dict, List, Optional
 from datetime import datetime
 from textChunkingAdapter import WebTTSChunker
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+INDABA_DIR = REPO_ROOT / "library" / "credoMutwa" / "indaba"
+DEFAULT_TTS_DIR = INDABA_DIR / "ttsOnline"
+DEFAULT_INPUT_FILE = INDABA_DIR / "indaba1.1.txt"
 
 class WebTTSAutomation:
     """
@@ -327,7 +333,7 @@ def main():
     print("=" * 50)
     
     # Configuration
-    tts_dir = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/ttsOnline"
+    tts_dir = str(DEFAULT_TTS_DIR)
     
     # Check if chunks exist
     manifest_path = os.path.join(tts_dir, "indaba1.1_manifest.json")
@@ -335,7 +341,7 @@ def main():
         print("❌ No manifest found. Running chunking first...")
         
         # Run chunking
-        input_file = "/Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/library/credoMutwa/indaba/indaba1.1.txt"
+        input_file = str(DEFAULT_INPUT_FILE)
         chunker = WebTTSChunker(
             max_chunk_size=6000,
             min_chunk_size=500,

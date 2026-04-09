@@ -22,7 +22,7 @@ After extensive research and testing, **the download issue is SOLVED** by migrat
 ### 1. Quick Start (Simple Test)
 
 ```bash
-cd credoMutwa/indaba/ttsOnline
+cd library/credoMutwa/indaba/ttsOnline
 PYTHONPATH=/Users/ruwodda/Library/Python/3.9/lib/python/site-packages /usr/bin/python3 playwright_tts_solution.py your_text.txt
 ```
 

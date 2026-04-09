@@ -79,10 +79,10 @@ session_report_*.json
 # Generated folders and local outputs
 books/
 outetts/
+chatterbox-audio/
 kukuro/
 kukuro1/
 demo/outputs/
-demo_outputs/
 debug_download/
 tts_output/
 tts_online_output/
@@ -114,8 +114,6 @@ test_output*/
 !demo/
 !demo/inputs/
 !demo/inputs/**/*.txt
-!demo_inputs/
-!demo_inputs/**/*.txt
 
 # Keep repo-level workspace organization docs/settings tracked
 !.vscode/
