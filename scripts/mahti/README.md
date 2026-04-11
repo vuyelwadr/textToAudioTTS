@@ -11,6 +11,7 @@ This folder wires heavyweight external TTS stacks into this repo so they can be 
 - `gpt-sovits`
 - `openvoice-v2`
 - `omnivoice`
+- `voxcpm2`
 - `qwen3-tts`
 - `faster-qwen3-tts`
 - `kyutai-tts`
@@ -22,7 +23,7 @@ This folder wires heavyweight external TTS stacks into this repo so they can be 
 - `bootstrap_*.sh`: idempotent environment and checkpoint setup for each stack
 - `run_*.py`: one-shot per-model generation entrypoints writing stable comparison files into `experiments/tts_naturalness/generated/all_samples/`
 - `run_model.slurm`: generic Slurm entrypoint for `gputest` smoke jobs and cluster-specific full jobs
-- `submit_model.sh`: helper that auto-detects Puhti vs Mahti, applies sane partition and runtime defaults, and forwards any runner flags
+- `submit_model.sh`: helper that auto-detects Puhti vs Mahti, applies sane partition and runtime defaults, and forwards any runner flags, including `--mem` when one stack needs extra host RAM
 
 ## Defaults
 
@@ -43,6 +44,10 @@ Default output filenames are intentionally stable so they drop into the existing
 - `28_qwen3_tts_voice_design.wav`
 - `29_faster_qwen3_tts_custom_voice.wav`
 - `30_kyutai_tts_en.wav`
+- `72_voxcpm2_tts.wav`
+- `73_voxcpm2_voice_design.wav`
+- `74_voxcpm2_clone.wav`
+- `75_voxcpm2_ultimate_clone.wav`
 
 ## Cluster Defaults
 
@@ -57,6 +62,8 @@ Default output filenames are intentionally stable so they drop into the existing
 
 Clone or rsync this repo into a project or scratch location on Puhti or Mahti. Then run one bootstrap per model you want to use.
 
+The bootstrap scripts now serialize shared virtualenv setup and package installation, so multi-mode submissions for the same model can be launched in parallel without racing the same environment. If you want the cleanest path, pre-run the bootstrap once and then submit the actual Slurm jobs.
+
 Examples:
 
 ```bash
@@ -68,6 +75,7 @@ bash scripts/mahti/bootstrap_xtts.sh
 bash scripts/mahti/bootstrap_gpt_sovits.sh
 bash scripts/mahti/bootstrap_openvoice_v2.sh
 bash scripts/mahti/bootstrap_omnivoice.sh
+bash scripts/mahti/bootstrap_voxcpm2.sh
 bash scripts/mahti/bootstrap_qwen3_tts.sh
 bash scripts/mahti/bootstrap_faster_qwen3_tts.sh
 bash scripts/mahti/bootstrap_kyutai_tts.sh
@@ -81,6 +89,7 @@ Notes:
 - GPT-SoVITS is the most fragile stack. The bootstrap script avoids the upstream conda installer, replaces the upstream forced `opencc` source build with a wheel-friendly substitute, and then downloads the pretrained bundle plus NLTK and Open JTalk assets.
 - OpenVoice V2 pulls `checkpoints_v2_0417.zip` into the cloned repo and loads the companion MeloTTS source checkout directly from `MAHTI_EXTERNAL_ROOT/MeloTTS` so it does not need a separate editable Melo install.
 - OmniVoice installs from PyPI and prefetches `k2-fsa/OmniVoice` into the shared model cache.
+- VoxCPM2 installs from PyPI and prefetches `openbmb/VoxCPM2` into the shared model cache. The runner supports plain TTS, voice design, controllable cloning, and transcript-backed ultimate cloning.
 - Qwen3-TTS installs from the `qwen-tts` package and prefetches the `1.7B-VoiceDesign` checkpoint used by the default runner.
 - Faster Qwen3-TTS installs from the `faster-qwen3-tts` package and prefetches the `1.7B-CustomVoice` checkpoint used by the default runner.
 - Kyutai TTS clones `kyutai-labs/delayed-streams-modeling` for its reference PyTorch script and installs `moshi==0.2.11` into the shared virtualenv.
@@ -99,6 +108,7 @@ scripts/mahti/submit_model.sh xtts --mode smoke --language en
 scripts/mahti/submit_model.sh gpt-sovits --mode smoke --ref-language en --target-language en
 scripts/mahti/submit_model.sh openvoice-v2 --mode smoke --language EN
 scripts/mahti/submit_model.sh omnivoice --mode smoke --generation-mode clone --language English
+scripts/mahti/submit_model.sh voxcpm2 --mode smoke --generation-mode tts
 scripts/mahti/submit_model.sh qwen3-tts --mode smoke --generation-mode design --language English
 scripts/mahti/submit_model.sh faster-qwen3-tts --mode smoke --generation-mode custom --speaker Ryan --language English
 scripts/mahti/submit_model.sh kyutai-tts --mode smoke
@@ -118,12 +128,13 @@ scripts/mahti/submit_model.sh xtts --mode full --language en
 scripts/mahti/submit_model.sh gpt-sovits --mode full --ref-language en --target-language en
 scripts/mahti/submit_model.sh openvoice-v2 --mode full --language EN --source-speaker EN-Default
 scripts/mahti/submit_model.sh omnivoice --mode full --generation-mode clone --language English
+scripts/mahti/submit_model.sh voxcpm2 --mode full --generation-mode clone
 scripts/mahti/submit_model.sh qwen3-tts --mode full --generation-mode design --language English
 scripts/mahti/submit_model.sh faster-qwen3-tts --mode full --generation-mode custom --speaker Ryan --language English
 scripts/mahti/submit_model.sh kyutai-tts --mode full
 ```
 
-If the auto-detected cluster defaults are not what you want, override them explicitly with `--cluster`, `--partition`, `--cpus`, `--gres`, or `--time`.
+If the auto-detected cluster defaults are not what you want, override them explicitly with `--cluster`, `--partition`, `--cpus`, `--gres`, `--mem`, or `--time`.
 
 ## Monitoring Jobs And Logs
 
@@ -169,9 +180,10 @@ The `run_model.slurm` script expects the first positional argument to be one of 
 - `fish-speech`: runner uses `--prompt-audio` and `--prompt-text` directly against `fish_speech/models/text2semantic/inference.py`, so it does not rely on a web server or space wrapper.
 - `f5-tts`: if you leave reference text empty, F5-TTS transcribes it automatically. If you want to pin the transcript, pass `--reference-text` or `--reference-text-file`.
 - `xtts`: simplest path here; only needs text plus a reference wav.
-- `gpt-sovits`: runner writes temporary reference and target text files and shells into upstream `GPT_SoVITS/inference_cli.py`. English defaults are mapped to the CLI’s Chinese language labels.
+- `gpt-sovits`: runner writes temporary reference and target text files and shells into upstream `GPT_SoVITS/inference_cli.py`. English defaults are mapped to the CLI’s Chinese language labels, and the upstream stack expects a roughly 3-10 second reference clip.
 - `openvoice-v2`: runner uses MeloTTS as the base speaker and then applies OpenVoice tone-color conversion against the repo reference audio.
 - `omnivoice`: runner supports `clone`, `design`, and `auto` generation modes via `--generation-mode`. The default comparison path is `clone`, using the shared reference audio and transcript.
+- `voxcpm2`: runner supports `tts`, `design`, `clone`, and `ultimate` generation modes via `--generation-mode`. `design` uses a natural-language voice description, `clone` conditions on a reference clip, and `ultimate` uses both the clip and its transcript for maximum similarity.
 - `qwen3-tts`: runner supports `design`, `custom`, and `clone` generation modes via `--generation-mode`. The default comparison path is `design`, using the `1.7B-VoiceDesign` checkpoint.
 - `faster-qwen3-tts`: runner supports the same three generation modes via `--generation-mode` but requires CUDA. The default comparison path is `custom`, using the `1.7B-CustomVoice` checkpoint.
 - `kyutai-tts`: runner shells into Kyutai’s upstream `scripts/tts_pytorch.py`, so its defaults stay close to the reference implementation.

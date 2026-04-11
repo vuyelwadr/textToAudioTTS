@@ -88,6 +88,8 @@ session_report_*.json
 !experiments/**/.gitkeep
 !experiments/**/inputs/
 !experiments/**/inputs/**/*.txt
+!scripts/**/*.sh
+!scripts/**/*.slurm
 experiments/**/generated/
 
 # Generated folders and local outputs

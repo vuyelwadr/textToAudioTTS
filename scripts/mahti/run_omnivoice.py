@@ -34,6 +34,7 @@ MODE_OUTPUTS = {
     "clone": "27_omnivoice_clone.wav",
     "design": "27_omnivoice_design.wav",
 }
+DEFAULT_DESIGN_INSTRUCT = "female, young adult, moderate pitch"
 
 
 def load_reference_audio(reference_audio: Path, sample_rate: int) -> tuple[torch.Tensor, int]:
@@ -125,7 +126,7 @@ def main() -> None:
             args.reference_text_file,
         )
     elif args.generation_mode == "design":
-        generate_kwargs["instruct"] = args.instruct or "Warm, steady audiobook narrator with clear diction."
+        generate_kwargs["instruct"] = args.instruct or DEFAULT_DESIGN_INSTRUCT
 
     generated = model.generate(**generate_kwargs)
     waveform = generated[0].detach().cpu()
