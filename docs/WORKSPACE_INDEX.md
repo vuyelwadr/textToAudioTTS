@@ -5,6 +5,7 @@ This repository is now physically regrouped at the top level.
 ## Main Folders
 
 - `scripts/`: runnable Python scripts, generators, diagnostics, and local test helpers
+- `experiments/`: structured comparison workspaces, one-off evaluation harnesses, and ranking notes
 - `library/`: long-form source-text collections and project-specific experiment trees
 - `engines/`: engine-specific bundles that carry their own code, configs, and assets
 - `demo/inputs/`: demo source text used for TTS and reading-video runs
@@ -66,6 +67,7 @@ These long-form collections now live under `library/`:
 - Put new demo source text in `demo/inputs/`.
 - Put reviewable demo outputs in `demo/outputs/`.
 - Put disposable large artifacts in `outputs/`.
+- Put structured model comparisons and evaluation notes in `experiments/`.
 - Put long-form source collections in `library/`.
 - Keep reusable code in `scripts/`.
 

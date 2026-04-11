@@ -15,11 +15,17 @@
 # Local environments and editor folders
 .env
 .env/
+.conda/
 .venv/
+.venv-*/
+.venv-kokoro-legacy/
+.venv-pocket-tts/
+.venv-tts-experiments/
 venv/
 .vscode/
 .idea/
 .claude/
+.csc/
 .DS_Store
 **/.DS_Store
 
@@ -75,6 +81,14 @@ session_report_*.json
 !demo/
 !demo/inputs/
 !demo/inputs/**/*.txt
+!experiments/
+!experiments/**/*.md
+!experiments/**/*.json
+!experiments/**/*.py
+!experiments/**/.gitkeep
+!experiments/**/inputs/
+!experiments/**/inputs/**/*.txt
+experiments/**/generated/
 
 # Generated folders and local outputs
 books/

@@ -45,12 +45,14 @@ class TTSDownloader:
         locale: str = DEFAULT_LOCALE,
         voice_name: str = DEFAULT_VOICE_NAME,
         voice_filter: str = DEFAULT_VOICE_FILTER,
+        require_exact_voice: bool = False,
     ):
         self.output_dir = output_dir
         self.headless = headless
         self.locale = locale
         self.voice_name = voice_name
         self.voice_filter = voice_filter
+        self.require_exact_voice = require_exact_voice
         self.playwright = None
         self.browser = None
         self.context = None
@@ -223,7 +225,7 @@ class TTSDownloader:
     async def select_voice(self, locale: str = DEFAULT_LOCALE, voice_name: str = DEFAULT_VOICE_NAME, voice_filter: str = DEFAULT_VOICE_FILTER):
         """Select voice from dropdown"""
         voice_js = """
-        ({ preferredVoice, filter }) => {
+        ({ preferredVoice, filter, requireExactVoice }) => {
             const selects = document.querySelectorAll('select');
             if (selects.length >= 2) {
                 const voiceSelect = selects[1];
@@ -243,6 +245,14 @@ class TTSDownloader:
                             available: options.map((option) => option.text)
                         };
                     }
+                }
+
+                if (preferredVoice && requireExactVoice) {
+                    return {
+                        selected: null,
+                        mode: 'missing-exact',
+                        available: options.map((option) => option.text)
+                    };
                 }
 
                 const normalizedFilter = (filter || '').toLowerCase();
@@ -281,12 +291,16 @@ class TTSDownloader:
                 {
                     "preferredVoice": voice_name,
                     "filter": voice_filter,
+                    "requireExactVoice": self.require_exact_voice,
                 },
             )
             if result and result.get("selected"):
                 print(f"✅ Voice: {result['selected']} ({result['mode']})")
                 await asyncio.sleep(2)
                 return True
+            elif result and result.get("mode") == "missing-exact":
+                print(f"⚠️ Exact voice not available: {voice_name}")
+                return False
             else:
                 print(f"⚠️ Could not select voice for locale: {locale}")
                 return False
@@ -604,6 +618,7 @@ async def main():
     parser.add_argument("--locale", default=DEFAULT_LOCALE, help="Locale label to select")
     parser.add_argument("--voice-name", default=DEFAULT_VOICE_NAME, help="Exact voice label to prefer")
     parser.add_argument("--voice-filter", default=DEFAULT_VOICE_FILTER, help="Fallback voice filter if the exact label is unavailable")
+    parser.add_argument("--require-exact-voice", action="store_true", help="Fail if the exact voice label is unavailable")
     parser.add_argument("--no-headless", action="store_true", help="Show browser window")
 
     args = parser.parse_args()
@@ -623,6 +638,7 @@ async def main():
         locale=args.locale,
         voice_name=args.voice_name,
         voice_filter=args.voice_filter,
+        require_exact_voice=args.require_exact_voice,
     )
 
     try:

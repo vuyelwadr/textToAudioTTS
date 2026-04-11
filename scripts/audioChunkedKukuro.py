@@ -39,8 +39,8 @@ else:
 
 USE_ACCELERATOR = DEVICE.type != 'cpu'
 
-# Available voices to try
-AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'af_sunny', 'af_peaceful']
+# Tested voices that currently resolve against the upstream Kokoro weights.
+AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'am_adam', 'am_puck', 'bm_fable']
 
 # Human-like speech parameters
 PITCH_VARIANCE = 0.0  # Add natural pitch variation
@@ -323,14 +323,13 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
                 else:
                     audio_data = result.audio.numpy()
                 
-                # Apply human-like post-processing - this is where we add the effects
-                # that would have been handled by the parameters if they were supported
+                # Keep the mastered output clean and prevent accidental clipping.
                 try:
                     audio_data = apply_human_audio_effects(audio_data)
                 except Exception as e:
                     print(f"Warning: Audio effects failed: {e}")
                 
-                sf.write(filepath, audio_data, SAMPLE_RATE)
+                sf.write(filepath, audio_data, SAMPLE_RATE, subtype='PCM_24')
                 filepaths.append(filepath)
         except Exception as e:
             print(f"Error generating audio for segment {global_segment_index}: {str(e)}")
@@ -344,21 +343,17 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
     return filepaths
 
 def apply_human_audio_effects(audio_data):
-    """Apply subtle effects to make audio sound more human"""
+    """Keep generated audio clean while guarding against clipping."""
     try:
-        # Add slight volume variation (human speech isn't perfectly consistent)
-        volume_envelope = np.linspace(0.98, 1.02, len(audio_data))
-        audio_data = audio_data * volume_envelope
-        
-        # Add very slight noise floor for more natural sound
-        noise = np.random.normal(0, 0.0005, len(audio_data))
-        audio_data = audio_data + noise
-        
+        audio_data = np.asarray(audio_data, dtype=np.float32)
+        peak = float(np.max(np.abs(audio_data))) if len(audio_data) else 0.0
+        if peak > 0.999:
+            audio_data = audio_data * (0.999 / peak)
         return audio_data
     except Exception as e:
         # Return original audio if processing fails
         print(f"Audio post-processing failed: {e}")
-        return audio_data
+        return np.asarray(audio_data, dtype=np.float32)
 
 def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
     """Process a text file and convert it to audio chunks"""
@@ -487,7 +482,12 @@ def combine_audio_segments(directory, output_filename="combined_audio.wav"):
             
             # Save combined audio
             combined_filepath = os.path.join(directory, output_filename)
-            sf.write(combined_filepath, combined_audio, sample_rate_to_use if 'sample_rate_to_use' in locals() else SAMPLE_RATE)
+            sf.write(
+                combined_filepath,
+                np.asarray(combined_audio, dtype=np.float32),
+                sample_rate_to_use if 'sample_rate_to_use' in locals() else SAMPLE_RATE,
+                subtype='PCM_24',
+            )
             print(f"Combined audio saved to: {combined_filepath}")
             return combined_filepath
         else:

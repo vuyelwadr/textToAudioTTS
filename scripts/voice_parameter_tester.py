@@ -129,15 +129,11 @@ def normalize_text(text):
     return text.strip()
 
 def apply_human_audio_effects(audio_data):
-    """Apply subtle effects to make audio sound more human"""
-    # Add slight volume variation (human speech isn't perfectly consistent)
-    volume_envelope = np.linspace(0.98, 1.02, len(audio_data))
-    audio_data = audio_data * volume_envelope
-    
-    # Add very slight noise floor for more natural sound
-    noise = np.random.normal(0, 0.0005, len(audio_data))
-    audio_data = audio_data + noise
-    
+    """Keep generated audio clean while guarding against clipping."""
+    audio_data = np.asarray(audio_data, dtype=np.float32)
+    peak = float(np.max(np.abs(audio_data))) if len(audio_data) else 0.0
+    if peak > 0.999:
+        audio_data = audio_data * (0.999 / peak)
     return audio_data
 
 def get_pipeline(lang_code):
@@ -197,7 +193,7 @@ def test_voices(sample_text=DEFAULT_SAMPLE_TEXT, selected_voices=None):
                 
                 # Save combined audio
                 filepath = os.path.join(OUTPUT_DIR, f'voice_{voice}_default.wav')
-                sf.write(filepath, combined_audio, SAMPLE_RATE)
+                sf.write(filepath, np.asarray(combined_audio, dtype=np.float32), SAMPLE_RATE, subtype='PCM_24')
                 
                 duration = time.time() - start_time
                 results[voice] = {
@@ -265,7 +261,7 @@ def test_parameters(voice, sample_text=DEFAULT_SAMPLE_TEXT):
                 
                 # Save the audio
                 filepath = os.path.join(OUTPUT_DIR, f'voice_{voice}_speed_{speed}.wav')
-                sf.write(filepath, combined_audio, SAMPLE_RATE)
+                sf.write(filepath, np.asarray(combined_audio, dtype=np.float32), SAMPLE_RATE, subtype='PCM_24')
                 
                 duration = time.time() - start_time
                 param_key = f"speed_{speed}"
@@ -305,7 +301,7 @@ def test_parameters(voice, sample_text=DEFAULT_SAMPLE_TEXT):
                 audio_data = apply_human_audio_effects(audio_data)
                 
                 filepath = os.path.join(OUTPUT_DIR, f'voice_{voice}_enhanced.wav')
-                sf.write(filepath, audio_data, SAMPLE_RATE)
+                sf.write(filepath, np.asarray(audio_data, dtype=np.float32), SAMPLE_RATE, subtype='PCM_24')
                 
                 duration = time.time() - start_time
                 results["enhanced"] = {
@@ -341,7 +337,7 @@ def test_parameters(voice, sample_text=DEFAULT_SAMPLE_TEXT):
                         audio_data = apply_human_audio_effects(audio_data)
                         
                         filepath = os.path.join(OUTPUT_DIR, f'voice_{voice}_alt_speed_{speed_value}.wav')
-                        sf.write(filepath, audio_data, SAMPLE_RATE)
+                        sf.write(filepath, np.asarray(audio_data, dtype=np.float32), SAMPLE_RATE, subtype='PCM_24')
                         
                         duration = time.time() - start_time
                         param_key = f"alt_speed_{speed_value}"
@@ -427,7 +423,7 @@ def test_all_parameters(sample_text=DEFAULT_SAMPLE_TEXT, selected_voices=None):
                                 # Create detailed filename including voice name and all parameters
                                 filename = f'{voice}_speed{speed}_pitch{pitch_var}_breath{breath}_pause{pause}.wav'
                                 filepath = os.path.join(OUTPUT_DIR, filename)
-                                sf.write(filepath, combined_audio, SAMPLE_RATE)
+                                sf.write(filepath, np.asarray(combined_audio, dtype=np.float32), SAMPLE_RATE, subtype='PCM_24')
                                 
                                 duration = time.time() - start_time
                                 voice_results[param_name] = {
