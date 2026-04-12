@@ -2,6 +2,25 @@
 
 This document captures the approved takeover plan plus the user prompts that drove it, so the repo keeps the execution context instead of leaving it trapped in editor/session state.
 
+## Follow-up status
+
+- `openbmb/VoxCPM2` is fully integrated and already has four synced Puhti outputs in the comparison set.
+- `nari-labs/Dia-1.6B-0626` is now integrated and verified on Puhti through the Hugging Face Transformers path. The current local outputs are:
+  - `experiments/tts_naturalness/generated/all_samples/33_dia_1_6b_dialogue.wav`
+  - `experiments/tts_naturalness/generated/all_samples/77_dia_1_6b_clone.wav`
+- The Dia clone path uses the user-provided local source material through the derived 8-second reference clip `haCxgJSFmFc_reference_8s.wav`, because Dia’s own guidance favors roughly 5-10 second prompt audio.
+- `sesame/csm-1b` access is restored and verified on Puhti. The current local outputs are:
+  - `experiments/tts_naturalness/generated/all_samples/32_csm_1b_plain.wav`
+  - `experiments/tts_naturalness/generated/all_samples/76_csm_1b_context_clone.wav`
+- The CSM clone path now bypasses TorchCodec by loading prompt audio with `soundfile`, passing waveform arrays directly into the Hugging Face chat template, and casting prompt audio to the model dtype before generation.
+- The local comparison folder now has 43 synced outputs, and `experiments/tts_naturalness/generated/all_samples/24_xtts_v2.wav` is now present locally.
+- XTTS v2 is now running again on Puhti with an isolated Python 3.11 env, scratch-backed `TTS_HOME`, scratch-backed matplotlib cache, and non-interactive Coqui CPML consent so the old Python 3.12 + quota + prompt failures do not recur.
+- The latest XTTS rerun exposed two more compatibility blockers after package install: Coqui XTTS checkpoint loading breaks under newer PyTorch `weights_only=True` defaults, and the pip-resolved Torch 2.11 CUDA 13 stack is newer than the current Puhti driver. The XTTS bootstrap is now pinned to `torch==2.3.1` and `torchaudio==2.3.1`, and a clean rerun is active as job `33929715`.
+- Sonnet research confirmed `FunAudioLLM/Fun-CosyVoice3-0.5B-2512` as the strongest next unwired slot-31 candidate, but the latest user directive also elevates `parler-tts/parler-tts-large-v1`, the VibeVoice family/docs, `jordand/echo-tts-base`, MOSS-TTS, Higgs Audio, Spark-TTS, and `Kugelaudio/kugelaudio-open` to mandatory shortlist items rather than optional follow-ups.
+- The mandatory-model research pass refined that shortlist: direct `parler-tts/parler-tts-large-v1` CSC wiring now targets slot `54_parler_tts_large_v1_plain.wav`; Spark-TTS remains a top practical next add; `OpenMOSS-Team/MOSS-TTS` and `kugelaudio/kugelaudio-0-open` are viable follow-ups; and the current VibeVoice family is effectively blocked because Microsoft removed the public inference repo and left weights-only model artifacts.
+- Parler-TTS Large is now running on Puhti as retry job `33929825`. The first attempt showed that Parler's T5 text encoder needs `attn_implementation="eager"` on the current stack, and that fix is now applied.
+- Spark-TTS is now also directly wired on CSC as slot `40_spark_tts_0_5b_clone.wav`, with retry job `33929826` active. The first attempt hit project-storage quota in the Parler/Spark env area, so Spark now uses the work-root venv path before retrying. The current Spark path uses the shared reference audio/transcript and keeps the first run focused on the user's real zero-shot clone use case instead of the control-token UI mode.
+
 ## Approved execution plan
 
 ### Objectives
@@ -165,6 +184,75 @@ Source: current CLI session
 
 ```text
 greta pelse write this down adn all my suer messages too then begin P:S if oyu cna do batch jobs or whatever do it so we dont keep e.g waiting lots of times for jobs ot start or if we cn also start in parallel idk whatevers ht ebst way to do this without wastig time i just want the outputs ehre loclly so i cna see go ahead soldier
+```
+
+#### Current session message 5
+
+Source: current CLI session
+
+```text
+oi hoppe yopu also have models like https://huggingface.co/parler-tts/parler-tts-large-v1  https://github.com/huggingface/parler-tts?tab=readme-ov-file adn that oif not add them immediately.  thsi too mandatory https://github.com/microsoft/VibeVoice  this too https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-tts.md  bascailly try all these hre https://github.com/microsoft/VibeVoice/tree/main/docs  these too MOSS-TTS
+
+Qwen3-TTS
+ 
+Voxtral-TTS
+
+Fish-AudioTTS
+
+Chatterbox-Turbo  this too Echo-TTS  https://huggingface.co/jordand/echo-tts-base  https://huggingface.co/microsoft/VibeVoice-1.5B  https://github.com/RVC-Boss/GPT-SoVITS  https://huggingface.co/sesame/csm-1b both of thse too https://github.com/kyutai-labs/delayed-streams-modeling/  this is must https://huggingface.co/fishaudio/s2-pro  https://github.com/fishaudio/fish-speech  https://github.com/Kugelaudio/kugelaudio-open  read this and chosoe the top ones https://www.reddit.com/r/LocalLLaMA/comments/1r2hbsl/comment/o4xgonb/?share_id=HnJWpHy7LjfYSYzYqrGG-&utm_content=2&utm_medium=android_app&utm_name=androidcss&utm_source=share&utm_term=1  EchoTTS (44 kHz) > Qwen3-TTS (24 kHz) > Higgs-Audio-TTS (24 kHz) > Spark-TTS (16 kHz)
+
+  Spark-tts(very depended of the prompt audio so it may be much worse then others)>Qwen3-TTS(very close and work much better across wide range of prompt audio)>Higgs-Audio-TTS(too much variation)>EchoTTS( still sounds quite natural, but it doesn’t always feel connected to the text)
+
+ https://github.com/kyutai-labs/pocket-tts that too  https://huggingface.co/SWivid/F5-TTS  https://github.com/swivid/f5-tts  write doen ths exact message adn add ALLL thse models every single oen ere to your list an continue to generate pelse
+```
+
+#### Current session message 6
+
+Source: current CLI session
+
+```text
+you ened to do this too 
+I use AI TTS models to generate full audio-books. After testing over 15 different models, I found that most lack the expressiveness or the high voice variation I’m looking for. Some are more expressive but very unstable, while others offer high variation but produce inconsistent timbres.
+
+I eventually found a prompt audio that works well with Spark-TTS, and it sounds great. However, it takes many attempts and different settings to find the right result, and it only applies to one specific voice. The biggest issue that for many zero shot audio files it just not sound well in terms of the style or timbre so this limits you to specific voices.
+A week ago, I started fine-tuning a model using Unsloth with LoRA and was surprised by how fast it was to train the model and how little VRAM it used. The biggest challenge was finding good dateset and the right training parameters, but once I figured them out, the results were excellent. The improvement in the speaker's style similarity is outstanding. I also tested 30 minutes of audio files and it still work very well, maybe even lower will work. The quality is much more important. It doesn't seem to make the model more unstable, as it misses about the same amount of words as the original model. It is stable enough that I can use STT to find errors and then regenerate those parts with a more stable model to fix most issues.
+
+I also tried writing a training script for Echo TTS with LoRA (not Unsloth), which is a much larger model with better stability than Spark-TTS. I didn't use it as my primary model because it lacks voice variation and the output is noisier, not significantly, but it’s apparent when using earphones. As it is a larger model, it requires more RAM for training, but it stays around the same level as the inference requirements, so any card with 16GB (or even 12GB) of VRAM should handle it. Fine-tuning significantly improved the speaker's style similarity compared to using zero-shot. It now has high voice variation and expressiveness if the audio dateset have it. It is still noisier than Spark-TTS, but because it is much more stable, it is perfect for regenerating the parts where Spark-TTS has issues.
+I will add that spark-tts can be very fast if implementing a SGLang implementation, using high batch, bfloat16 along with deterministic inference you can get around 50x RTFx when using an rtx 5070 ti.
+You can use VLLM too but I could not get fully deterministic inference work(even with the same seed) so if you use batch 1 or 50 you will get different result but it still have consistent output for same batch if using "export VLLM_BATCH_INVARIANT=1" . Without export VLLM_BATCH_INVARIANT=1 you will get different result even if use the same batch and seed for identical sentences one after another.
+Also as spark-tts output only 16khz audio files so it can sound quite muffled but if using audio super resolution model like Flow-High or LavaSR to up-sample it to 48khz, it sound fantastic. The speed of Flow-High is around RTFx of 45x and LavaSR is around 700x. It really depend of the voice, which produce better output but LavaSR is much faster (Flow-High is quite fast too).  remmer what i said make sure to add all thse too to your list and continue "oi hoppe yopu also have models like                                                    
+https://huggingface.co/parler-tts/parler-tts-large-v1                                  
+https://github.com/huggingface/parler-tts?tab=readme-ov-file adn that oif not add them 
+immediately.  thsi too mandatory https://github.com/microsoft/VibeVoice  this too      
+https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-tts.md  bascailly try  
+all these hre https://github.com/microsoft/VibeVoice/tree/main/docs  these too MOSS-TTS
+                                                                                       
+Qwen3-TTS                                                                              
+                                                                                       
+Voxtral-TTS                                                                            
+                                                                                       
+Fish-AudioTTS                                                                          
+                                                                                       
+Chatterbox-Turbo  this too Echo-TTS  https://huggingface.co/jordand/echo-tts-base      
+https://huggingface.co/microsoft/VibeVoice-1.5B  https://github.com/RVC-Boss/GPT-SoVITS
+  https://huggingface.co/sesame/csm-1b both of thse too                                
+https://github.com/kyutai-labs/delayed-streams-modeling/  this is must                 
+https://huggingface.co/fishaudio/s2-pro  https://github.com/fishaudio/fish-speech      
+https://github.com/Kugelaudio/kugelaudio-open  read this and chosoe the top ones       
+https://www.reddit.com/r/LocalLLaMA/comments/1r2hbsl/comment/o4xgonb/?share_id=HnJWpHy7
+LjfYSYzYqrGG-&utm_content=2&utm_medium=android_app&utm_name=androidcss&utm_source=share
+&utm_term=1  EchoTTS (44 kHz) > Qwen3-TTS (24 kHz) > Higgs-Audio-TTS (24 kHz) >        
+Spark-TTS (16 kHz)                                                                     
+                                                                                       
+  Spark-tts(very depended of the prompt audio so it may be much worse then             
+others)>Qwen3-TTS(very close and work much better across wide range of prompt          
+audio)>Higgs-Audio-TTS(too much variation)>EchoTTS( still sounds quite natural, but it 
+doesn’t always feel connected to the text)                                             
+                                                                                       
+ https://github.com/kyutai-labs/pocket-tts that too                                    
+https://huggingface.co/SWivid/F5-TTS  https://github.com/swivid/f5-tts  write doen ths 
+exact message adn add ALLL thse models every single oen ere to your list an continue to
+ generate pelse "
 ```
 
 ### Recovered local Copilot / VS Code Insiders messages

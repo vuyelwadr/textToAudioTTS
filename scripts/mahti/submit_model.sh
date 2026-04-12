@@ -36,18 +36,33 @@ resolve_runtime() {
         orpheus) printf '%s\n' "01:00:00" ;;
         fish-speech) printf '%s\n' "02:00:00" ;;
         f5-tts) printf '%s\n' "01:00:00" ;;
-        xtts) printf '%s\n' "00:45:00" ;;
+        xtts) printf '%s\n' "02:00:00" ;;
         gpt-sovits) printf '%s\n' "02:30:00" ;;
         openvoice-v2) printf '%s\n' "01:00:00" ;;
         omnivoice) printf '%s\n' "02:00:00" ;;
         voxcpm2) printf '%s\n' "02:00:00" ;;
+        dia) printf '%s\n' "02:00:00" ;;
+        parler-tts-large) printf '%s\n' "02:30:00" ;;
+        spark-tts) printf '%s\n' "02:00:00" ;;
+        csm-1b) printf '%s\n' "02:00:00" ;;
         qwen3-tts) printf '%s\n' "03:00:00" ;;
         faster-qwen3-tts) printf '%s\n' "02:00:00" ;;
         kyutai-tts) printf '%s\n' "01:30:00" ;;
+        moss-tts) printf '%s\n' "02:00:00" ;;
         *)
             echo "unknown model id: $1" >&2
             exit 2
             ;;
+    esac
+}
+
+resolve_mem() {
+    # Return explicit --mem value for models that need more than the default
+    # (Puhti default is 1 GB/CPU; at 10 CPUs that is 10 GB).
+    # Return empty string to use the cluster default.
+    case "$1" in
+        moss-tts) printf '%s\n' "24G" ;;
+        *) printf '%s\n' "" ;;
     esac
 }
 
@@ -169,9 +184,11 @@ GRES="${GRES_OVERRIDE:-$GRES}"
 
 SLURM_LOG_DIR="$REPO_ROOT/experiments/tts_naturalness/generated/runs/slurm"
 mkdir -p "$SLURM_LOG_DIR"
+_RESOLVED_MEM="$(resolve_mem "$MODEL_ID")"
+MEM="${MEM_OVERRIDE:-$_RESOLVED_MEM}"
 SBATCH_MEM_ARGS=()
-if [[ -n "$MEM_OVERRIDE" ]]; then
-    SBATCH_MEM_ARGS=(--mem "$MEM_OVERRIDE")
+if [[ -n "$MEM" ]]; then
+    SBATCH_MEM_ARGS=(--mem "$MEM")
 fi
 
 JOB_NAME="tts-${CLUSTER}-${MODEL_ID}"
@@ -189,6 +206,7 @@ exec sbatch \
     "${SBATCH_MEM_ARGS[@]}" \
     --output "$SLURM_LOG_DIR/%x-%j.out" \
     --error "$SLURM_LOG_DIR/%x-%j.out" \
+    --chdir "$REPO_ROOT" \
     --export "ALL,CSC_CLUSTER_NAME=$CLUSTER,CSC_PROJECT=$ACCOUNT" \
     "$SCRIPT_DIR/run_model.slurm" \
     "$MODEL_ID" \

@@ -1,6 +1,6 @@
 # TTS Source Catalog
 
-Updated: 2026-04-11
+Updated: 2026-04-12
 
 This file is the working shortlist for long-form audiobook TTS, with a bias toward:
 
@@ -14,6 +14,9 @@ This file is the working shortlist for long-form audiobook TTS, with a bias towa
 - Shared comparison environment size: about 1.4 GiB at `.venv-tts-experiments`.
 - Pocket TTS environment: dedicated `.venv-pocket-tts` so the CPU-only baseline stays isolated from the shared experiment stack.
 - Hugging Face cache size: about 3.9 GiB at `~/.cache/huggingface`.
+- Synced local comparison outputs in `experiments/tts_naturalness/generated/all_samples/`: 45 files, including `24_xtts_v2.wav`, `40_spark_tts_0_5b_clone.wav`, and `54_parler_tts_large_v1_plain.wav`.
+- `scripts/mahti/` now also includes a direct Parler-TTS Large CSC runner targeting slot `54_parler_tts_large_v1_plain.wav`. Retry job `33929825` completed and the output is now local.
+- `scripts/mahti/` now also includes a direct Spark-TTS CSC runner targeting slot `40_spark_tts_0_5b_clone.wav`. Retry job `33929826` completed and the output is now local.
 - Verified distinct-source samples in `experiments/tts_naturalness/generated/all_samples/`:
    - `01_kokoro_82m_af_alloy.wav`
    - `03_text_to_speech_online_luke_neural.mp3`
@@ -36,6 +39,39 @@ This file is the working shortlist for long-form audiobook TTS, with a bias towa
   - `numpy 1.25.2`
   - `pykakasi 2.3.0`
    - `gradio_client 2.4.0`
+
+## Latest User-Mandated Additions
+
+The user explicitly raised the following models and adjacent techniques in the most recent takeover messages. This section overrides older “nice to have later” prioritization.
+
+| Item | Exact target(s) | Current repo status | Required action |
+| --- | --- | --- | --- |
+| Parler large | `parler-tts/parler-tts-large-v1` | Direct CSC runner now wired; retry job `33929825` completed for slot `54_parler_tts_large_v1_plain.wav` and the WAV is local | Keep in immediate generation wave |
+| VibeVoice family | `microsoft/VibeVoice-1.5B`, `microsoft/VibeVoice-Realtime-0.5B`, docs under `github.com/microsoft/VibeVoice/tree/main/docs` | Shortlisted, but currently blocked in practice because Microsoft removed the public inference repo and left weights-only artifacts | Keep on the list, but do not treat as immediately runnable until a stable inference path is recovered |
+| MOSS-TTS | `OpenMOSS-Team/MOSS-TTS-Local-Transformer` (1.7 B) + `OpenMOSS-Team/MOSS-Audio-Tokenizer` | **Wired — slot `55_moss_tts_local_transformer_clone.wav`** (voice-clone mode); runners: `scripts/mahti/bootstrap_moss_tts.sh` + `run_moss_tts.py`; pure-PyTorch, `transformers==5.0.0`; no ONNX; 24 kHz; sdpa attention on V100 | Mandatory shortlist item — Local 1.7B fits Puhti V100; voice-clone uses shared 8 s ref clip |
+| Echo-TTS | `jordand/echo-tts-base` | Not yet wired | Mandatory shortlist item; prioritize because the user specifically called it out and provided fine-tuning notes |
+| Higgs Audio TTS | `bosonai/higgs-audio-v2-generation-3B-base` | Already shortlisted, not wired | Keep in top expansion wave |
+| Spark-TTS | `SparkAudio/Spark-TTS-0.5B` | Direct CSC runner now wired; retry job `33929826` completed for slot `40_spark_tts_0_5b_clone.wav` and the WAV is local | Keep in immediate generation wave |
+| KugelAudio Open | `kugelaudio/kugelaudio-0-open` and `github.com/Kugelaudio/kugelaudio-open` | Exact runnable package identified; not yet wired | Mandatory shortlist item; likely after Spark/MOSS |
+| Qwen3-TTS | `Qwen/Qwen3-TTS-12Hz-1.7B-*` | Already wired on CSC | Keep in primary comparison set |
+| Voxtral-TTS | `mistralai/Voxtral-4B-TTS-2603` | Already shortlisted, not wired | Keep in top expansion wave |
+| Fish Audio TTS | `fishaudio/s2-pro`, `github.com/fishaudio/fish-speech` | Already wired on CSC | Keep in primary comparison set |
+| Chatterbox-Turbo | `ResembleAI/chatterbox-turbo` | Already shortlisted, not wired | Keep in top expansion wave |
+| GPT-SoVITS | `github.com/RVC-Boss/GPT-SoVITS` | Already wired on CSC | Keep in primary comparison set |
+| Sesame CSM-1B | `sesame/csm-1b` | Already wired on CSC | Keep in primary comparison set |
+| Kyutai TTS | `github.com/kyutai-labs/delayed-streams-modeling`, `kyutai/pocket-tts` | Already wired on CSC plus local Pocket TTS baseline | Keep in primary comparison set |
+| F5-TTS | `SWivid/F5-TTS` | Already wired on CSC | Keep in primary comparison set |
+
+## User-Reported Tuning And Post-Processing Leads
+
+These are user-provided operating notes, not repo-verified findings yet, but they are important enough to track alongside the model list:
+
+- **Spark-TTS prompt sensitivity:** zero-shot quality appears highly dependent on the prompt audio, with good results possible for specific voices but weak style/timbre transfer on many other prompts.
+- **Spark-TTS fine-tuning track:** user reports strong speaker-style gains from LoRA fine-tuning with Unsloth, low VRAM use, and good results with roughly 30 minutes of training audio. Treat this as a potential second-phase path after zero-shot comparison runs.
+- **Echo-TTS fine-tuning track:** user reports Echo-TTS as more stable but slightly noisier than Spark-TTS, with LoRA fine-tuning substantially improving speaker-style similarity. The follow-up research confirms Echo-TTS uses a bespoke diffusion stack rather than an Unsloth-friendly causal LM path, so treat it as a separate PEFT/diffusion project.
+- **Deterministic Spark serving note:** user reports strong Spark-TTS throughput under SGLang with high batch, `bfloat16`, and deterministic inference. The follow-up research agrees that SGLang is the preferred serving path; if a VLLM path is tested, preserve the note that `VLLM_BATCH_INVARIANT=1` matters for batch-stable output.
+- **Spark upsampling companions:** track `Flow-High` and `LavaSR` as post-processing companions for Spark-TTS because Spark emits 16 kHz audio. The follow-up research favors LavaSR as the immediate practical add and keeps Flow-High as the secondary quality-comparison option.
+- **License caveat:** both Spark-TTS and Echo-TTS are currently tracked as CC-BY-NC-SA style non-commercial paths, so they remain fine for academic comparison but should be treated carefully for any later publication/distribution plan.
 
 ## Important Note About `sugegstion/`
 
@@ -588,6 +624,7 @@ Each entry covers: type, parameters, license, VRAM/compute needs, integration pa
 - Languages: English
 - Highlights: Conversational Speech Model — generates contextually appropriate speech given full dialogue context (prior turns, speaker roles). Natively supported in Hugging Face Transformers >=4.52.1 (May 2025). Sesame AI Labs. Built-in watermarking. Uses `reference_voice.wav` for speaker conditioning.
 - Integration path: CSC slot 32. `pip install "transformers>=4.52.1"` in an isolated venv (shared venv has 4.46.3 — incompatible). Standard `AutoModel` pipeline.
+- Current repo status: wired and verified on Puhti as `scripts/mahti/bootstrap_csm_1b.sh` + `scripts/mahti/run_csm_1b.py`. The current comparison outputs are `32_csm_1b_plain.wav` and `76_csm_1b_context_clone.wav`. The clone path now bypasses TorchCodec by preloading the reference audio with `soundfile` and feeding waveform arrays directly into the chat template.
 - URLs: https://github.com/SesameAILabs/csm — https://huggingface.co/sesame/csm-1b
 - **Verdict: HIGH — unique context-aware dialogue approach; clean HF integration; fills a niche no existing slot covers.**
 
@@ -600,6 +637,7 @@ Each entry covers: type, parameters, license, VRAM/compute needs, integration pa
 - Languages: English
 - Highlights: Dialogue-first — uses [S1]/[S2] speaker tags and inline nonverbal annotations (laughs, sighs, gasps). Voice conditioning from reference audio. Dia2 adds streaming + smaller 1B variant. Best choice for dialogue/podcast-style naturalness samples.
 - Integration path: CSC slot 33. `pip install git+https://github.com/nari-labs/dia.git`. Dia2 (1B) may also run on local Mac with MPS fallback.
+- Current repo status: wired and verified on Puhti as `scripts/mahti/bootstrap_dia.sh` + `scripts/mahti/run_dia.py`. The current comparison outputs are `33_dia_1_6b_dialogue.wav` and `77_dia_1_6b_clone.wav`, with the clone run using `haCxgJSFmFc_reference_8s.wav`.
 - URLs: https://github.com/nari-labs/dia — https://huggingface.co/nari-labs/Dia-1.6B
 - **Verdict: HIGH — unique dialogue/nonverbal-sound coverage not present in any existing slot.**
 

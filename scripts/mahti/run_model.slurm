@@ -59,6 +59,9 @@ case "$MODEL_ID" in
         ;;
     xtts)
         load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export COQUI_TOS_AGREED="${COQUI_TOS_AGREED:-1}"
         bash "$SCRIPT_DIR/bootstrap_xtts.sh"
         activate_python_venv "xtts-v2"
         run_python "$SCRIPT_DIR/run_xtts.py" "$@"
@@ -87,6 +90,32 @@ case "$MODEL_ID" in
         activate_python_venv "voxcpm2"
         run_python "$SCRIPT_DIR/run_voxcpm2.py" "$@"
         ;;
+    dia)
+        load_pytorch_module 2.9
+        bash "$SCRIPT_DIR/bootstrap_dia.sh"
+        activate_python_venv "dia"
+        run_python "$SCRIPT_DIR/run_dia.py" "$@"
+        ;;
+    parler-tts-large)
+        load_pytorch_module 2.9
+        bash "$SCRIPT_DIR/bootstrap_parler_tts_large.sh"
+        activate_python_venv "parler-tts-large"
+        run_python "$SCRIPT_DIR/run_parler_tts_large.py" "$@"
+        ;;
+    spark-tts)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_spark_tts.sh"
+        activate_python_venv "spark-tts"
+        run_python "$SCRIPT_DIR/run_spark_tts.py" "$@"
+        ;;
+    csm-1b)
+        load_pytorch_module 2.9
+        bash "$SCRIPT_DIR/bootstrap_csm_1b.sh"
+        activate_python_venv "csm-1b"
+        run_python "$SCRIPT_DIR/run_csm_1b.py" "$@"
+        ;;
     qwen3-tts)
         load_pytorch_module 2.9
         bash "$SCRIPT_DIR/bootstrap_qwen3_tts.sh"
@@ -105,9 +134,17 @@ case "$MODEL_ID" in
         activate_python_venv "kyutai-tts"
         run_python "$SCRIPT_DIR/run_kyutai_tts.py" "$@"
         ;;
+    moss-tts)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_moss_tts.sh"
+        activate_python_venv "moss-tts"
+        run_python "$SCRIPT_DIR/run_moss_tts.py" "$@"
+        ;;
     *)
         echo "unknown model id: $MODEL_ID" >&2
-        echo "expected one of: orpheus, fish-speech, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, qwen3-tts, faster-qwen3-tts, kyutai-tts" >&2
+        echo "expected one of: orpheus, fish-speech, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, dia, parler-tts-large, spark-tts, csm-1b, qwen3-tts, faster-qwen3-tts, kyutai-tts, moss-tts" >&2
         exit 2
         ;;
 esac

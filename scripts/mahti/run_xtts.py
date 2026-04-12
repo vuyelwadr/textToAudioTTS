@@ -1,9 +1,8 @@
 from __future__ import annotations
 
 import argparse
+import os
 from pathlib import Path
-
-from TTS.api import TTS
 
 from common import (
     DEFAULT_INPUT,
@@ -38,6 +37,9 @@ def main() -> None:
     ensure_parent(output_path)
 
     device = resolve_device(args.device)
+    os.environ.setdefault("COQUI_TOS_AGREED", "1")
+    from TTS.api import TTS
+
     tts = TTS("tts_models/multilingual/multi-dataset/xtts_v2")
     if hasattr(tts, "to"):
         tts = tts.to(device)

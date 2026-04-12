@@ -12,6 +12,8 @@ This folder wires heavyweight external TTS stacks into this repo so they can be 
 - `openvoice-v2`
 - `omnivoice`
 - `voxcpm2`
+- `dia`
+- `csm-1b`
 - `qwen3-tts`
 - `faster-qwen3-tts`
 - `kyutai-tts`
@@ -44,10 +46,14 @@ Default output filenames are intentionally stable so they drop into the existing
 - `28_qwen3_tts_voice_design.wav`
 - `29_faster_qwen3_tts_custom_voice.wav`
 - `30_kyutai_tts_en.wav`
+- `33_dia_1_6b_dialogue.wav`
+- `32_csm_1b_plain.wav`
 - `72_voxcpm2_tts.wav`
 - `73_voxcpm2_voice_design.wav`
 - `74_voxcpm2_clone.wav`
 - `75_voxcpm2_ultimate_clone.wav`
+- `77_dia_1_6b_clone.wav`
+- `76_csm_1b_context_clone.wav`
 
 ## Cluster Defaults
 
@@ -76,6 +82,8 @@ bash scripts/mahti/bootstrap_gpt_sovits.sh
 bash scripts/mahti/bootstrap_openvoice_v2.sh
 bash scripts/mahti/bootstrap_omnivoice.sh
 bash scripts/mahti/bootstrap_voxcpm2.sh
+bash scripts/mahti/bootstrap_dia.sh
+bash scripts/mahti/bootstrap_csm_1b.sh
 bash scripts/mahti/bootstrap_qwen3_tts.sh
 bash scripts/mahti/bootstrap_faster_qwen3_tts.sh
 bash scripts/mahti/bootstrap_kyutai_tts.sh
@@ -90,6 +98,8 @@ Notes:
 - OpenVoice V2 pulls `checkpoints_v2_0417.zip` into the cloned repo and loads the companion MeloTTS source checkout directly from `MAHTI_EXTERNAL_ROOT/MeloTTS` so it does not need a separate editable Melo install.
 - OmniVoice installs from PyPI and prefetches `k2-fsa/OmniVoice` into the shared model cache.
 - VoxCPM2 installs from PyPI and prefetches `openbmb/VoxCPM2` into the shared model cache. The runner supports plain TTS, voice design, controllable cloning, and transcript-backed ultimate cloning.
+- Dia installs through the Hugging Face `transformers` path and prefetches `nari-labs/Dia-1.6B-0626` into the shared model cache. The runner supports plain dialogue generation and audio-conditioned cloning against the shared reference clip.
+- CSM-1B uses the official `transformers` integration and prefetches `sesame/csm-1b` into the shared model cache, so it is a good next-wave target when you want a high-quality open conversational model without a bespoke upstream repo.
 - Qwen3-TTS installs from the `qwen-tts` package and prefetches the `1.7B-VoiceDesign` checkpoint used by the default runner.
 - Faster Qwen3-TTS installs from the `faster-qwen3-tts` package and prefetches the `1.7B-CustomVoice` checkpoint used by the default runner.
 - Kyutai TTS clones `kyutai-labs/delayed-streams-modeling` for its reference PyTorch script and installs `moshi==0.2.11` into the shared virtualenv.
@@ -109,6 +119,8 @@ scripts/mahti/submit_model.sh gpt-sovits --mode smoke --ref-language en --target
 scripts/mahti/submit_model.sh openvoice-v2 --mode smoke --language EN
 scripts/mahti/submit_model.sh omnivoice --mode smoke --generation-mode clone --language English
 scripts/mahti/submit_model.sh voxcpm2 --mode smoke --generation-mode tts
+scripts/mahti/submit_model.sh dia --mode smoke --generation-mode dialogue
+scripts/mahti/submit_model.sh csm-1b --mode smoke --generation-mode plain
 scripts/mahti/submit_model.sh qwen3-tts --mode smoke --generation-mode design --language English
 scripts/mahti/submit_model.sh faster-qwen3-tts --mode smoke --generation-mode custom --speaker Ryan --language English
 scripts/mahti/submit_model.sh kyutai-tts --mode smoke
@@ -129,6 +141,8 @@ scripts/mahti/submit_model.sh gpt-sovits --mode full --ref-language en --target-
 scripts/mahti/submit_model.sh openvoice-v2 --mode full --language EN --source-speaker EN-Default
 scripts/mahti/submit_model.sh omnivoice --mode full --generation-mode clone --language English
 scripts/mahti/submit_model.sh voxcpm2 --mode full --generation-mode clone
+scripts/mahti/submit_model.sh dia --mode full --generation-mode clone
+scripts/mahti/submit_model.sh csm-1b --mode full --generation-mode clone
 scripts/mahti/submit_model.sh qwen3-tts --mode full --generation-mode design --language English
 scripts/mahti/submit_model.sh faster-qwen3-tts --mode full --generation-mode custom --speaker Ryan --language English
 scripts/mahti/submit_model.sh kyutai-tts --mode full
@@ -184,6 +198,8 @@ The `run_model.slurm` script expects the first positional argument to be one of 
 - `openvoice-v2`: runner uses MeloTTS as the base speaker and then applies OpenVoice tone-color conversion against the repo reference audio.
 - `omnivoice`: runner supports `clone`, `design`, and `auto` generation modes via `--generation-mode`. The default comparison path is `clone`, using the shared reference audio and transcript.
 - `voxcpm2`: runner supports `tts`, `design`, `clone`, and `ultimate` generation modes via `--generation-mode`. `design` uses a natural-language voice description, `clone` conditions on a reference clip, and `ultimate` uses both the clip and its transcript for maximum similarity.
+- `dia`: runner supports `dialogue` generation and `clone` generation via `--generation-mode`. The clone path uses Hugging Face’s audio-conditioned Dia pipeline and trims the prompt audio back off the decoded output so the saved file contains only the requested continuation.
+- `csm-1b`: runner supports `plain` generation and a context-conditioned `clone` mode that anchors the target text to a reference audio/transcript turn. It uses the official Hugging Face `transformers` implementation, not a custom upstream inference stack.
 - `qwen3-tts`: runner supports `design`, `custom`, and `clone` generation modes via `--generation-mode`. The default comparison path is `design`, using the `1.7B-VoiceDesign` checkpoint.
 - `faster-qwen3-tts`: runner supports the same three generation modes via `--generation-mode` but requires CUDA. The default comparison path is `custom`, using the `1.7B-CustomVoice` checkpoint.
 - `kyutai-tts`: runner shells into Kyutai’s upstream `scripts/tts_pytorch.py`, so its defaults stay close to the reference implementation.
