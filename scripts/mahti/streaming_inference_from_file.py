@@ -11,7 +11,7 @@ Usage:
     python demo/streaming_inference_from_file.py \
         --model_path microsoft/VibeVoice-Realtime-0.5B \
         --txt_path demo/text_examples/1p_vibevoice.txt \
-        --speaker_name Emma \
+        --speaker_name Mike \
         --output_dir ./outputs
 
 Available voice presets (in demo/voices/streaming_model/):
@@ -22,6 +22,7 @@ Available voice presets (in demo/voices/streaming_model/):
 import argparse
 import os
 import re
+import wave
 import traceback
 from typing import List, Tuple, Union, Dict, Any
 import time
@@ -122,7 +123,7 @@ Examples:
     python demo/streaming_inference_from_file.py --txt_path demo/text_examples/1p_vibevoice.txt
 
     # Specify a different voice
-    python demo/streaming_inference_from_file.py --txt_path demo/text_examples/1p_vibevoice.txt --speaker_name Emma
+    python demo/streaming_inference_from_file.py --txt_path demo/text_examples/1p_vibevoice.txt --speaker_name Mike
 
     # Use local model path
     python demo/streaming_inference_from_file.py --model_path /path/to/model --txt_path input.txt
@@ -143,8 +144,8 @@ Examples:
     parser.add_argument(
         "--speaker_name",
         type=str,
-        default="Emma",
-        help="Speaker name for voice selection (e.g., Emma, Carter, Mike)",
+        default="Mike",
+        help="Speaker name for voice selection (e.g., Mike, Carter, Emma)",
     )
     parser.add_argument(
         "--output_dir",
@@ -176,8 +177,47 @@ Examples:
         default=None,
         help="Random seed for reproducibility",
     )
+    parser.add_argument(
+        "--trim-leading-seconds",
+        type=float,
+        default=0.0,
+        help=(
+            "Trim this many seconds from the start of the saved WAV. "
+            "Useful for removing the realtime model's lead-in from chunk_0000 outputs."
+        ),
+    )
 
     return parser.parse_args()
+
+
+def _trim_wav_prefix(output_path: str, trim_seconds: float) -> None:
+    if trim_seconds <= 0:
+        return
+
+    wav_path = os.fspath(output_path)
+    with wave.open(wav_path, "rb") as reader:
+        params = reader.getparams()
+        trim_frames = int(round(trim_seconds * params.framerate))
+        if trim_frames <= 0:
+            return
+        if trim_frames >= params.nframes:
+            print(f"Warning: trim request ({trim_seconds:.2f}s) exceeds audio duration; skipping trim")
+            return
+        raw_audio = reader.readframes(params.nframes)
+
+    bytes_per_frame = params.nchannels * params.sampwidth
+    trimmed_audio = raw_audio[trim_frames * bytes_per_frame :]
+
+    tmp_path = f"{wav_path}.trimmed"
+    with wave.open(tmp_path, "wb") as writer:
+        writer.setnchannels(params.nchannels)
+        writer.setsampwidth(params.sampwidth)
+        writer.setframerate(params.framerate)
+        writer.setcomptype(params.comptype, params.compname)
+        writer.writeframes(trimmed_audio)
+
+    os.replace(tmp_path, wav_path)
+    print(f"Trimmed {trim_seconds:.2f}s from start of {wav_path}")
 
 
 def main():
@@ -352,6 +392,7 @@ def main():
         outputs.speech_outputs[0],
         output_path=output_path,
     )
+    _trim_wav_prefix(output_path, args.trim_leading_seconds)
     print(f"Saved output to {output_path}")
 
     # Print summary

@@ -1,4 +1,5 @@
 import os
+import glob
 import numpy as np
 import multiprocessing
 import warnings
@@ -427,7 +428,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         print(f"Error processing file: {str(e)}")
         return []
 
-def combine_audio_segments(directory, output_filename="combined_audio.wav"):
+def combine_audio_segments(directory, output_filename="combined_audio.wav", pattern="segment_*.wav"):
     """
     Combine all audio segments in the specified directory into one file.
     
@@ -440,28 +441,25 @@ def combine_audio_segments(directory, output_filename="combined_audio.wav"):
     """
     try:
         print(f"Looking for audio segments in {directory}...")
-        # Find all WAV files in the directory
-        segment_files = [f for f in os.listdir(directory) if f.endswith('.wav') and 'segment_' in f]
-        
+        # Find all matching WAV files in the directory.
+        segment_files = glob.glob(os.path.join(directory, pattern))
+
         if not segment_files:
             print(f"No audio segments found in {directory}")
             return None
-        
+
+        segment_files.sort(key=lambda path: (
+            int(re.search(r"(\d+)", os.path.basename(path)).group(1))
+            if re.search(r"(\d+)", os.path.basename(path))
+            else -1,
+            os.path.basename(path),
+        ))
+
         print(f"Found {len(segment_files)} audio segments")
         
-        # Get full paths
-        filepaths = [os.path.join(directory, f) for f in segment_files]
-        
-        # Sort filepaths by segment number to ensure correct order
-        try:
-            # First try with the expected pattern
-            filepaths.sort(key=lambda x: int(re.search(r'segment_(\d+)_', x).group(1)))
-            print(f"Successfully sorted {len(filepaths)} audio files")
-        except (AttributeError, TypeError) as e:
-            # Fallback to simple string sort if regex fails
-            print(f"Warning: Could not extract segment numbers ({e}), falling back to filename sorting")
-            filepaths.sort()
-        
+        filepaths = segment_files
+        print(f"Successfully sorted {len(filepaths)} audio files")
+
         # Print the first few filepaths to verify sorting
         if filepaths:
             print(f"First few files to be combined: {filepaths[:min(3, len(filepaths))]}")
@@ -515,13 +513,19 @@ def main():
                         help="Only combine existing audio segments from the specified directory")
     parser.add_argument("--output-name", type=str, default="combined_audio.wav",
                         help="Name for the combined audio file (default: combined_audio.wav)")
+    parser.add_argument("--combine-pattern", type=str, default="segment_*.wav",
+                        help="Glob pattern used when combining existing segments (default: segment_*.wav)")
     
     args = parser.parse_args()
     
     # Handle combine-only mode
     if args.combine_only:
         if os.path.isdir(args.combine_only):
-            combined_file = combine_audio_segments(args.combine_only, args.output_name)
+            combined_file = combine_audio_segments(
+                args.combine_only,
+                args.output_name,
+                pattern=args.combine_pattern,
+            )
             if combined_file:
                 print(f"Successfully combined audio segments into: {combined_file}")
             else:
@@ -553,4 +557,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
