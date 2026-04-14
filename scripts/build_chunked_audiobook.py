@@ -1,0 +1,587 @@
+#!/usr/bin/env python3
+"""Build one or more long-form audiobooks from a txt file by chunking and joining audio."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shlex
+import subprocess
+import wave
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Iterable
+
+from textChunkingAdapter import WebTTSChunker
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_OUTPUT_DIR = REPO_ROOT / "experiments" / "tts_naturalness" / "generated" / "audiobooks"
+DEFAULT_WORK_DIR = DEFAULT_OUTPUT_DIR / ".work"
+USER_REFERENCE_AUDIO = (
+    REPO_ROOT / "outputs" / "video_downloads" / "haCxgJSFmFc" / "haCxgJSFmFc_reference_8s.wav"
+)
+DEFAULT_REFERENCE_AUDIO = (
+    USER_REFERENCE_AUDIO
+    if USER_REFERENCE_AUDIO.exists()
+    else REPO_ROOT / "assets" / "audio_samples" / "brothersKarmatzov.clone_ref_5s.wav"
+)
+DEFAULT_REFERENCE_TEXT_FILE: Path | None = None
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    name: str
+    label: str
+    venv_name: str
+    bootstrap_script: Path
+    runner_script: Path
+    runner_args: tuple[str, ...]
+    batch_runner_script: Path | None = None
+    batch_runner_args: tuple[str, ...] = ()
+
+
+MODEL_SPECS: dict[str, ModelSpec] = {
+    "qwen3_faster_clone": ModelSpec(
+        name="qwen3_faster_clone",
+        label="Faster Qwen3-TTS clone",
+        venv_name="faster-qwen3-tts",
+        bootstrap_script=REPO_ROOT / "scripts" / "mahti" / "bootstrap_faster_qwen3_tts.sh",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_faster_qwen3_tts.py",
+        runner_args=(
+            "--generation-mode",
+            "clone",
+            "--xvec-only",
+            "--temperature",
+            "0.88",
+            "--top-k",
+            "55",
+        ),
+        batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_qwen3_batch_optimized.py",
+        batch_runner_args=(
+            "--generation-mode",
+            "clone",
+            "--xvec-only",
+            "--temperature",
+            "0.88",
+            "--top-k",
+            "55",
+        ),
+    ),
+    "vibevoice_realtime": ModelSpec(
+        name="vibevoice_realtime",
+        label="VibeVoice realtime",
+        venv_name="vibevoice",
+        bootstrap_script=REPO_ROOT / "scripts" / "mahti" / "bootstrap_vibevoice.sh",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice.py",
+        runner_args=("--mode", "realtime", "--speaker-name", "Mike"),
+        batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice_batch_optimized.py",
+        batch_runner_args=("--speaker", "Mike", "--cfg-scale", "1.5", "--ddpm-steps", "4"),
+    ),
+}
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Chunk a txt book and generate full audiobook WAVs for the selected models."
+    )
+    parser.add_argument("--input", type=Path, required=True, help="Source txt file to render")
+    parser.add_argument(
+        "--models",
+        nargs="+",
+        choices=sorted(MODEL_SPECS),
+        default=["qwen3_faster_clone", "vibevoice_realtime"],
+        help="Audiobook models to render",
+    )
+    parser.add_argument(
+        "--output-dir",
+        type=Path,
+        default=DEFAULT_OUTPUT_DIR,
+        help="Directory for final audiobook WAVs",
+    )
+    parser.add_argument(
+        "--work-dir",
+        type=Path,
+        default=DEFAULT_WORK_DIR,
+        help="Directory for chunk text, chunk audio, and logs",
+    )
+    parser.add_argument(
+        "--chunk-size",
+        type=int,
+        default=4500,
+        help="Maximum characters per text chunk",
+    )
+    parser.add_argument(
+        "--min-chunk-size",
+        type=int,
+        default=900,
+        help="Minimum characters per chunk",
+    )
+    parser.add_argument(
+        "--chunk-workers",
+        type=int,
+        default=max(1, (os.cpu_count() or 2) - 1),
+        help="Worker count recorded in the chunk manifest",
+    )
+    parser.add_argument(
+        "--max-chunks",
+        type=int,
+        default=None,
+        help="Limit rendering to the first N chunks for smoke tests or interactive preflight",
+    )
+    parser.add_argument(
+        "--reference-audio",
+        type=Path,
+        default=DEFAULT_REFERENCE_AUDIO,
+        help="Reference audio used for Faster Qwen3 clone mode",
+    )
+    parser.add_argument(
+        "--reference-text-file",
+        type=Path,
+        default=DEFAULT_REFERENCE_TEXT_FILE,
+        help="Reference transcript used for Faster Qwen3 clone mode",
+    )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Regenerate chunk audio and overwrite existing final outputs",
+    )
+    parser.add_argument(
+        "--cleanup-work",
+        action="store_true",
+        help="Delete the per-model work directories after a successful run",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Chunk the text and print commands without invoking TTS",
+    )
+    return parser.parse_args()
+
+
+def ensure_path(path: Path, label: str) -> None:
+    if not path.exists():
+        raise FileNotFoundError(f"{label} not found: {path}")
+
+
+def chunk_input_text(
+    input_path: Path,
+    chunk_root: Path,
+    *,
+    chunk_size: int,
+    min_chunk_size: int,
+    chunk_workers: int,
+) -> tuple[Path, Path, list[Path], dict]:
+    chunk_root.mkdir(parents=True, exist_ok=True)
+    chunker = WebTTSChunker(
+        max_chunk_size=chunk_size,
+        min_chunk_size=min_chunk_size,
+        output_dir=str(chunk_root),
+    )
+    manifest_path_str, plan_path_str = chunker.process_file(
+        input_file=str(input_path),
+        prefix=input_path.stem,
+        num_workers=chunk_workers,
+    )
+
+    manifest_path = Path(manifest_path_str)
+    plan_path = Path(plan_path_str)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    chunks = sorted(manifest["chunks"], key=lambda chunk: int(chunk["chunk_id"]))
+    chunk_files = [chunk_root / chunk["filename"] for chunk in chunks]
+
+    for chunk_file in chunk_files:
+        ensure_path(chunk_file, "Chunk text file")
+
+    return manifest_path, plan_path, chunk_files, manifest
+
+
+def build_runner_args(
+    model_name: str,
+    *,
+    reference_audio: Path,
+    reference_text_file: Path | None,
+) -> list[str]:
+    spec = MODEL_SPECS[model_name]
+    runner_args = list(spec.runner_args)
+    if model_name == "qwen3_faster_clone":
+        runner_args.extend(["--reference-audio", str(reference_audio)])
+        if reference_text_file is not None:
+            runner_args.extend(["--reference-text-file", str(reference_text_file)])
+    return runner_args
+
+
+def build_batch_runner_args(
+    model_name: str,
+    *,
+    reference_audio: Path,
+    reference_text_file: Path | None,
+) -> list[str]:
+    spec = MODEL_SPECS[model_name]
+    if spec.batch_runner_script is None:
+        raise ValueError(f"{model_name} does not define a batch runner")
+
+    runner_args = list(spec.batch_runner_args)
+    if model_name == "qwen3_faster_clone":
+        runner_args.extend(["--reference-audio", str(reference_audio)])
+        if reference_text_file is not None:
+            runner_args.extend(["--reference-text-file", str(reference_text_file)])
+    return runner_args
+
+
+def write_model_script(
+    model_name: str,
+    chunk_files: list[Path],
+    *,
+    model_root: Path,
+    chunk_root: Path,
+    reference_audio: Path,
+    reference_text_file: Path | None,
+    force: bool,
+) -> tuple[Path, list[Path]]:
+    spec = MODEL_SPECS[model_name]
+    model_dir = model_root / model_name
+    chunk_audio_dir = model_dir / "chunks"
+    logs_dir = model_dir / "logs"
+    script_path = model_dir / "run_chunks.sh"
+    batch_mode = spec.batch_runner_script is not None
+    runner_script = spec.batch_runner_script if batch_mode else spec.runner_script
+
+    chunk_outputs = [chunk_audio_dir / f"{chunk_text.stem}.wav" for chunk_text in chunk_files]
+    runner_args = (
+        build_batch_runner_args(
+            model_name,
+            reference_audio=reference_audio,
+            reference_text_file=reference_text_file,
+        )
+        if batch_mode
+        else build_runner_args(
+            model_name,
+            reference_audio=reference_audio,
+            reference_text_file=reference_text_file,
+        )
+    )
+
+    lines = [
+        "#!/usr/bin/env bash",
+        "set -euo pipefail",
+        f"cd {shlex.quote(str(REPO_ROOT))}",
+        'export PATH="/usr/bin:/bin:/usr/local/bin:$PATH"',
+    ]
+    lines.extend(
+        [
+            "source scripts/mahti/common.sh",
+            'export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"',
+            'export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"',
+            'export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"',
+            'export MAHTI_MODEL_ROOT="$MAHTI_WORK_ROOT/models"',
+            'export MAHTI_CACHE_ROOT="$MAHTI_WORK_ROOT/cache"',
+        ]
+    )
+    if model_name == "vibevoice_realtime":
+        lines.append(
+            'export MAHTI_EXTERNAL_ROOT="/projappl/project_2010549/textToAudioTTS-puhti/external"'
+        )
+    lines.extend(
+        [
+            f"source {shlex.quote(str(spec.bootstrap_script.relative_to(REPO_ROOT)))}",
+            f"runner_script={shlex.quote(str(runner_script.relative_to(REPO_ROOT)))}",
+            "runner_args=(",
+        ]
+    )
+    lines.extend(f"  {shlex.quote(arg)}" for arg in runner_args)
+    lines.extend(
+        [
+            ")",
+            f"force_flag={1 if force else 0}",
+            f"model_run_log={shlex.quote(str(logs_dir / 'model_run.log'))}",
+            "chunk_texts=(",
+        ]
+    )
+    lines.extend(f"  {shlex.quote(str(path))}" for path in chunk_files)
+    lines.extend(
+        [
+            ")",
+            "chunk_outputs=(",
+        ]
+    )
+    lines.extend(f"  {shlex.quote(str(path))}" for path in chunk_outputs)
+    if batch_mode:
+        lines.extend(
+            [
+                ")",
+                f"input_dir={shlex.quote(str(chunk_root))}",
+                f"output_dir={shlex.quote(str(chunk_audio_dir))}",
+                'if [[ "$force_flag" -eq 1 ]]; then',
+                '  rm -f "${chunk_outputs[@]}"',
+                "fi",
+                'echo "[run] batch: $(basename "$runner_script")"',
+                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" "${runner_args[@]}" >"$model_run_log" 2>&1',
+                'for chunk_output in "${chunk_outputs[@]}"; do',
+                '  if [[ ! -s "$chunk_output" ]]; then',
+                '    echo "[error] missing chunk output: $chunk_output"',
+                "    exit 1",
+                "  fi",
+                "done",
+            ]
+        )
+    else:
+        lines.extend(
+            [
+                ")",
+                "chunk_logs=(",
+            ]
+        )
+        lines.extend(f"  {shlex.quote(str(path))}" for path in [logs_dir / f"{chunk_text.stem}.log" for chunk_text in chunk_files])
+        lines.extend(
+            [
+                ")",
+                'for i in "${!chunk_texts[@]}"; do',
+                '  chunk_text="${chunk_texts[$i]}"',
+                '  chunk_output="${chunk_outputs[$i]}"',
+                '  chunk_log="${chunk_logs[$i]}"',
+                '  if [[ "$force_flag" -eq 0 && -s "$chunk_output" ]]; then',
+                '    echo "[skip] chunk ${i}: $(basename "$chunk_output")"',
+                "    continue",
+                "  fi",
+                '  echo "[run] chunk ${i}: $(basename "$chunk_text")"',
+                '  python -u "$runner_script" --input "$chunk_text" --output "$chunk_output" "${runner_args[@]}" >"$chunk_log" 2>&1',
+                "done",
+            ]
+        )
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    script_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    script_path.chmod(0o755)
+    return script_path, chunk_outputs
+
+
+def join_wavs(chunk_wavs: Iterable[Path], output_path: Path) -> Path:
+    chunk_list = list(chunk_wavs)
+    if not chunk_list:
+        raise ValueError("No chunk wavs were provided for joining")
+
+    params = None
+    signature = None
+    frames: list[bytes] = []
+    for wav_path in chunk_list:
+        ensure_path(wav_path, "Chunk audio")
+        with wave.open(str(wav_path), "rb") as reader:
+            current_params = reader.getparams()
+            current_signature = (
+                current_params.nchannels,
+                current_params.sampwidth,
+                current_params.framerate,
+                current_params.comptype,
+                current_params.compname,
+            )
+            if params is None:
+                params = current_params
+                signature = current_signature
+            elif current_signature != signature:
+                raise ValueError(
+                    "WAV format mismatch in "
+                    f"{wav_path}: expected {signature}, got {current_signature}"
+                )
+            frames.append(reader.readframes(reader.getnframes()))
+
+    if params is None:
+        raise ValueError("Could not read WAV parameters from chunk audio")
+
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(output_path), "wb") as writer:
+        writer.setnchannels(params.nchannels)
+        writer.setsampwidth(params.sampwidth)
+        writer.setframerate(params.framerate)
+        writer.setcomptype(params.comptype, params.compname)
+        writer.writeframes(b"".join(frames))
+    return output_path
+
+
+def render_model(
+    model_name: str,
+    chunk_files: list[Path],
+    *,
+    model_root: Path,
+    output_dir: Path,
+    reference_audio: Path,
+    reference_text_file: Path | None,
+    force: bool,
+    dry_run: bool,
+) -> dict:
+    spec = MODEL_SPECS[model_name]
+    model_dir = model_root / model_name
+    chunk_audio_dir = model_dir / "chunks"
+    logs_dir = model_dir / "logs"
+    final_output = output_dir / f"{model_name}.wav"
+    manifest_path = model_dir / "render_manifest.json"
+    model_run_log = logs_dir / "model_run.log"
+
+    chunk_audio_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(parents=True, exist_ok=True)
+
+    if force and final_output.exists():
+        final_output.unlink()
+    if force and manifest_path.exists():
+        manifest_path.unlink()
+
+    script_path, chunk_outputs = write_model_script(
+        model_name,
+        chunk_files,
+        model_root=model_root,
+        chunk_root=chunk_files[0].parent,
+        reference_audio=reference_audio,
+        reference_text_file=reference_text_file,
+        force=force,
+    )
+
+    if dry_run:
+        print(f"[dry-run] {script_path}")
+        expected_outputs = chunk_outputs
+    else:
+        print(f"[run] {spec.label}: {script_path.name}")
+        with model_run_log.open("w", encoding="utf-8") as log_handle:
+            subprocess.run(
+                ["bash", str(script_path)],
+                cwd=REPO_ROOT,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                check=True,
+            )
+        expected_outputs = chunk_outputs
+        for chunk_output in expected_outputs:
+            ensure_path(chunk_output, "Chunk audio output")
+
+    result = {
+        "model": model_name,
+        "label": spec.label,
+        "chunk_count": len(chunk_files),
+        "chunk_outputs": [str(path) for path in expected_outputs],
+        "final_output": str(final_output),
+        "script_path": str(script_path),
+        "model_run_log": str(model_run_log),
+        "runner_script": str(
+            (spec.batch_runner_script if spec.batch_runner_script is not None else spec.runner_script).relative_to(REPO_ROOT)
+        ),
+        "runner_args": (
+            build_batch_runner_args(
+                model_name,
+                reference_audio=reference_audio,
+                reference_text_file=reference_text_file,
+            )
+            if spec.batch_runner_script is not None
+            else build_runner_args(
+                model_name,
+                reference_audio=reference_audio,
+                reference_text_file=reference_text_file,
+            )
+        ),
+        "status": "dry_run" if dry_run else "ok",
+    }
+
+    if dry_run:
+        manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+        return result
+
+    if len(expected_outputs) != len(chunk_files):
+        missing = len(chunk_files) - len(expected_outputs)
+        raise RuntimeError(f"{spec.label} did not produce all chunk wavs ({missing} missing)")
+
+    join_wavs(expected_outputs, final_output)
+    result["status"] = "ok"
+    result["final_output"] = str(final_output)
+    manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+    return result
+
+
+def cleanup_work_dir(work_dir: Path) -> None:
+    if work_dir.exists():
+        for child in sorted(work_dir.glob("*")):
+            if child.is_dir():
+                import shutil
+
+                shutil.rmtree(child)
+            else:
+                child.unlink()
+
+
+def main() -> int:
+    args = parse_args()
+    ensure_path(args.input, "Input txt")
+
+    output_dir = args.output_dir
+    work_dir = args.work_dir / args.input.stem
+    output_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    chunk_root = work_dir / "chunks"
+    if args.force and chunk_root.exists():
+        import shutil
+
+        shutil.rmtree(chunk_root)
+
+    manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
+        args.input,
+        chunk_root,
+        chunk_size=args.chunk_size,
+        min_chunk_size=args.min_chunk_size,
+        chunk_workers=args.chunk_workers,
+    )
+    total_chunk_count = len(chunk_files)
+
+    if args.max_chunks is not None:
+        if args.max_chunks < 1:
+            raise ValueError("--max-chunks must be at least 1")
+        chunk_files = chunk_files[: args.max_chunks]
+
+    print(f"Chunk manifest: {manifest_path}")
+    print(f"Chunk plan: {plan_path}")
+    print(f"Chunk count: {total_chunk_count}")
+    if args.max_chunks is not None:
+        print(f"Chunk render limit: {args.max_chunks}")
+        print(f"Chunk render count: {len(chunk_files)}")
+    print(f"Chunk output dir: {chunk_root}")
+
+    run_summaries = []
+    for model_name in args.models:
+        if args.force:
+            model_dir = work_dir / model_name
+            if model_dir.exists():
+                cleanup_work_dir(model_dir)
+        run_summaries.append(
+            render_model(
+                model_name,
+                chunk_files,
+                model_root=work_dir,
+                output_dir=output_dir,
+                reference_audio=args.reference_audio,
+                reference_text_file=args.reference_text_file,
+                force=args.force,
+                dry_run=args.dry_run,
+            )
+        )
+
+    summary = {
+        "input": str(args.input),
+        "chunk_manifest": str(manifest_path),
+        "chunk_plan": str(plan_path),
+        "chunk_count": total_chunk_count,
+        "render_chunk_count": len(chunk_files),
+        "max_chunks": args.max_chunks,
+        "chunk_metadata": manifest.get("metadata", {}),
+        "models": run_summaries,
+        "output_dir": str(output_dir),
+        "work_dir": str(work_dir),
+    }
+    (work_dir / "audiobook_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
+
+    if args.cleanup_work and not args.dry_run:
+        cleanup_work_dir(work_dir)
+
+    print("Audiobook build complete")
+    for item in run_summaries:
+        print(f"  {item['model']}: {item['final_output']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

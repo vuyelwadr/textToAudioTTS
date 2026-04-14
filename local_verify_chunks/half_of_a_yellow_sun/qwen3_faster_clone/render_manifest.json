@@ -1,0 +1,25 @@
+{
+  "model": "qwen3_faster_clone",
+  "label": "Faster Qwen3-TTS clone",
+  "chunk_count": 2,
+  "chunk_outputs": [
+    "/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/local_verify_chunks_remote/half_of_a_yellow_sun/qwen3_faster_clone/chunks/chunk_0000_962035f2.wav",
+    "/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/local_verify_chunks_remote/half_of_a_yellow_sun/qwen3_faster_clone/chunks/chunk_0001_6deeaec9.wav"
+  ],
+  "final_output": "/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/local_verify_chunks_remote/qwen3_faster_clone.wav",
+  "script_path": "/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/local_verify_chunks_remote/half_of_a_yellow_sun/qwen3_faster_clone/run_chunks.sh",
+  "model_run_log": "/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/local_verify_chunks_remote/half_of_a_yellow_sun/qwen3_faster_clone/logs/model_run.log",
+  "runner_script": "scripts/mahti/run_faster_qwen3_tts.py",
+  "runner_args": [
+    "--generation-mode",
+    "clone",
+    "--xvec-only",
+    "--temperature",
+    "0.88",
+    "--top-k",
+    "55",
+    "--reference-audio",
+    "outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.wav"
+  ],
+  "status": "ok"
+}

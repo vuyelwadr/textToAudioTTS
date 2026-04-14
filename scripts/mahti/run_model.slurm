@@ -142,9 +142,57 @@ case "$MODEL_ID" in
         activate_python_venv "moss-tts"
         run_python "$SCRIPT_DIR/run_moss_tts.py" "$@"
         ;;
+    kugelaudio-open)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_kugelaudio_open.sh"
+        activate_python_venv "kugelaudio-open"
+        run_python "$SCRIPT_DIR/run_kugelaudio_open.py" "$@"
+        ;;
+    echo-tts)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_echo_tts.sh"
+        activate_python_venv "echo-tts"
+        run_python "$SCRIPT_DIR/run_echo_tts.py" "$@"
+        ;;
+    higgs-audio)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_higgs_audio.sh"
+        activate_python_venv "higgs-audio"
+        run_python "$SCRIPT_DIR/run_higgs_audio.py" "$@"
+        ;;
+    chatterbox-turbo)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_chatterbox_turbo.sh"
+        activate_python_venv "chatterbox-turbo"
+        run_python "$SCRIPT_DIR/run_chatterbox_turbo.py" "$@"
+        ;;
+    voxtral)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_voxtral.sh"
+        activate_python_venv "voxtral"
+        run_python "$SCRIPT_DIR/run_voxtral.py" "$@"
+        ;;
+    vibevoice)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_vibevoice.sh"
+        activate_python_venv "vibevoice"
+        run_python "$SCRIPT_DIR/run_vibevoice.py" "$@"
+        ;;
     *)
         echo "unknown model id: $MODEL_ID" >&2
-        echo "expected one of: orpheus, fish-speech, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, dia, parler-tts-large, spark-tts, csm-1b, qwen3-tts, faster-qwen3-tts, kyutai-tts, moss-tts" >&2
+        echo "expected one of: orpheus, fish-speech, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, dia, parler-tts-large, spark-tts, csm-1b, qwen3-tts, faster-qwen3-tts, kyutai-tts, moss-tts, kugelaudio-open, echo-tts, higgs-audio, chatterbox-turbo, voxtral, vibevoice" >&2
         exit 2
         ;;
 esac

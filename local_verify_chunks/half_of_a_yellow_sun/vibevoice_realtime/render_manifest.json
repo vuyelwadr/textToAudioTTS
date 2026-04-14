@@ -1,0 +1,19 @@
+{
+  "model": "vibevoice_realtime",
+  "label": "VibeVoice realtime",
+  "chunk_count": 1,
+  "chunk_outputs": [
+    "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/chunks/chunk_0000_962035f2.wav"
+  ],
+  "final_output": "generated/local_verify_chunks_remote_single/vibevoice_realtime.wav",
+  "script_path": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/run_chunks.sh",
+  "model_run_log": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/logs/model_run.log",
+  "runner_script": "scripts/mahti/run_vibevoice.py",
+  "runner_args": [
+    "--mode",
+    "realtime",
+    "--speaker-name",
+    "Mike"
+  ],
+  "status": "ok"
+}

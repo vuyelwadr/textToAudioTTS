@@ -6,11 +6,14 @@ import argparse
 import json
 import os
 import shutil
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+import re
 from typing import Iterable, Sequence
 
 
@@ -19,6 +22,9 @@ EXPERIMENT_ROOT = REPO_ROOT / "experiments" / "tts_naturalness"
 DEFAULT_INPUT = EXPERIMENT_ROOT / "inputs" / "naturalness_prompt.txt"
 DEFAULT_OUTPUT_DIR = EXPERIMENT_ROOT / "generated" / "all_samples"
 DEFAULT_RUNS_DIR = EXPERIMENT_ROOT / "generated" / "runs"
+DEFAULT_MATRIX_OUTPUT_DIR = EXPERIMENT_ROOT / "generated" / "all_samples" / "longform_benchmark"
+DEFAULT_MATRIX_RUNS_DIR = EXPERIMENT_ROOT / "generated" / "runs" / "longform_benchmark"
+DEFAULT_TOP_FOLDER = EXPERIMENT_ROOT / "generated" / "all_samples" / "top"
 DEFAULT_CHATTERBOX_VOICE_SAMPLE = (
     REPO_ROOT
     / "engines"
@@ -52,6 +58,37 @@ class SourceSpec:
     @property
     def final_filename(self) -> str:
         return f"{self.rank:02d}_{self.output_name}{self.artifact_suffix}"
+
+
+@dataclass(frozen=True)
+class TopFinalistSpec:
+    source_id: str
+    rank: int
+    label: str
+    model_family: str
+    venv_name: str
+    runner_script: Path
+    runner_args: tuple[str, ...]
+    output_suffix: str
+    notes: str
+
+    @property
+    def final_filename(self) -> str:
+        return f"{self.rank:02d}_{self.source_id}{self.output_suffix}"
+
+
+@dataclass(frozen=True)
+class MatrixPassageSpec:
+    passage_id: str
+    order: int
+    source_type: str
+    source_path: Path
+    label: str
+    notes: str
+    generated: bool
+    word_count: int
+    paragraph_count: int
+    target_word_count: int | None = None
 
 
 SOURCES: tuple[SourceSpec, ...] = (
@@ -270,6 +307,43 @@ SOURCES: tuple[SourceSpec, ...] = (
 )
 
 
+TOP_FINALISTS: tuple[TopFinalistSpec, ...] = (
+    TopFinalistSpec(
+        source_id="faster_qwen3_tts_voice_clone_hacx",
+        rank=63,
+        label="Faster Qwen3-TTS voice clone",
+        model_family="Faster Qwen3-TTS",
+        venv_name="qwen3-tts-faster",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_faster_qwen3_tts.py",
+        runner_args=("--generation-mode", "clone"),
+        output_suffix=".wav",
+        notes="Current shortlist finalist from generated/all_samples/top.",
+    ),
+    TopFinalistSpec(
+        source_id="voxcpm2_ultimate_clone",
+        rank=75,
+        label="VoxCPM2 ultimate clone",
+        model_family="VoxCPM2",
+        venv_name="voxcpm2",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_voxcpm2.py",
+        runner_args=("--generation-mode", "ultimate"),
+        output_suffix=".wav",
+        notes="Current shortlist finalist from generated/all_samples/top.",
+    ),
+    TopFinalistSpec(
+        source_id="vibevoice_realtime_0_5b",
+        rank=84,
+        label="VibeVoice Realtime 0.5B",
+        model_family="VibeVoice",
+        venv_name="vibevoice",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice.py",
+        runner_args=("--mode", "realtime"),
+        output_suffix=".wav",
+        notes="Current shortlist finalist from generated/all_samples/top.",
+    ),
+)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Run the repo's TTS naturalness comparison sources")
     parser.add_argument(
@@ -282,6 +356,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--input", type=Path, default=DEFAULT_INPUT, help="Shared comparison text file")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR, help="Final sample folder")
     parser.add_argument("--runs-dir", type=Path, default=DEFAULT_RUNS_DIR, help="Per-run work folder")
+    parser.add_argument(
+        "--passage-manifest",
+        type=Path,
+        default=None,
+        help="Combined long-form passage manifest for matrix generation",
+    )
+    parser.add_argument(
+        "--top-folder",
+        type=Path,
+        default=DEFAULT_TOP_FOLDER,
+        help="Folder containing the current shortlist finalists",
+    )
     parser.add_argument(
         "--voice-sample",
         type=Path,
@@ -593,8 +679,296 @@ def print_summary(results: Sequence[dict[str, object]], manifest_path: Path) -> 
     print(f"Manifest: {manifest_path.relative_to(REPO_ROOT)}")
 
 
+def resolve_repo_path(value: str | Path) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else REPO_ROOT / path
+
+
+def load_matrix_passages(manifest_path: Path) -> list[MatrixPassageSpec]:
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if isinstance(payload, dict):
+        entries = payload.get("entries") or payload.get("passages") or payload.get("generated_passages")
+        if entries is None:
+            raise ValueError(f"passage manifest does not contain entries: {manifest_path}")
+    elif isinstance(payload, list):
+        entries = payload
+    else:
+        raise ValueError(f"unexpected passage manifest format in {manifest_path}")
+
+    passages: list[MatrixPassageSpec] = []
+    for index, entry in enumerate(entries, start=1):
+        if not isinstance(entry, dict):
+            raise ValueError(f"invalid passage entry at position {index} in {manifest_path}")
+
+        source_path_value = entry.get("source_path") or entry.get("input_path") or entry.get("path")
+        if not source_path_value:
+            raise ValueError(f"passage entry {index} is missing a source path in {manifest_path}")
+
+        source_path = resolve_repo_path(source_path_value)
+        if not source_path.exists():
+            raise FileNotFoundError(f"passage source file not found: {source_path}")
+
+        normalized_text = normalize_target_text(load_text(source_path))
+        paragraph_count = max(1, len([paragraph for paragraph in normalized_text.split("\n\n") if paragraph.strip()]))
+        target_word_count = entry.get("target_word_count")
+        passages.append(
+            MatrixPassageSpec(
+                passage_id=str(entry.get("passage_id") or source_path.stem),
+                order=int(entry.get("order") or index),
+                source_type=str(entry.get("source_type") or ("transcript_passage" if entry.get("generated") else "existing_input")),
+                source_path=source_path,
+                label=str(entry.get("label") or entry.get("role") or source_path.stem),
+                notes=str(entry.get("notes") or ""),
+                generated=bool(entry.get("generated", entry.get("source_type") == "transcript_passage")),
+                word_count=int(entry.get("word_count") or count_words(normalized_text)),
+                paragraph_count=int(entry.get("paragraph_count") or paragraph_count),
+                target_word_count=int(target_word_count) if target_word_count is not None else None,
+            )
+        )
+
+    return sorted(passages, key=lambda passage: (passage.order, passage.passage_id))
+
+
+def discover_top_finalists(top_folder: Path) -> list[TopFinalistSpec]:
+    if not top_folder.exists():
+        raise FileNotFoundError(f"top folder not found: {top_folder}")
+
+    finalists: list[TopFinalistSpec] = []
+    missing: list[Path] = []
+    for spec in TOP_FINALISTS:
+        candidate = top_folder / spec.final_filename
+        if candidate.exists():
+            finalists.append(spec)
+        else:
+            missing.append(candidate)
+
+    if missing:
+        formatted = "\n".join(f"  - {path}" for path in missing)
+        raise FileNotFoundError(f"top folder is missing shortlisted finalists:\n{formatted}")
+
+    return finalists
+
+
+def build_top_command(spec: TopFinalistSpec, passage_input: Path, output_path: Path, manifest_path: Path) -> list[str]:
+    script = shlex.quote(str(spec.runner_script.relative_to(REPO_ROOT)))
+    input_arg = shlex.quote(str(passage_input.relative_to(REPO_ROOT)))
+    output_arg = shlex.quote(str(output_path.relative_to(REPO_ROOT)))
+    manifest_arg = shlex.quote(str(manifest_path.relative_to(REPO_ROOT)))
+    extra_args = " ".join(shlex.quote(arg) for arg in spec.runner_args)
+    command = (
+        "set -euo pipefail && "
+        "source scripts/mahti/common.sh && "
+        f'if [[ -f "$MAHTI_ENV_ROOT/{spec.venv_name}/bin/activate" ]]; then '
+        f"activate_python_venv {shlex.quote(spec.venv_name)}; "
+        f"else ensure_python_venv {shlex.quote(spec.venv_name)}; fi && "
+        f"python {script} --input {input_arg} --output {output_arg} --manifest {manifest_arg}"
+    )
+    if extra_args:
+        command = f"{command} {extra_args}"
+    return ["bash", "-lc", command]
+
+
+def build_reused_top_result(
+    spec: TopFinalistSpec,
+    passage: MatrixPassageSpec,
+    output_path: Path,
+    manifest_path: Path,
+    work_dir: Path,
+) -> dict[str, object]:
+    timestamp = datetime.now(timezone.utc).isoformat()
+    return {
+        "source_id": spec.source_id,
+        "label": spec.label,
+        "model_family": spec.model_family,
+        "notes": spec.notes,
+        "rank": spec.rank,
+        "input_path": str(passage.source_path.relative_to(REPO_ROOT)),
+        "output_path": str(output_path.relative_to(REPO_ROOT)),
+        "command": [],
+        "return_code": 0,
+        "started_at": timestamp,
+        "finished_at": timestamp,
+        "log_path": str((work_dir / "run.log").relative_to(REPO_ROOT)) if (work_dir / "run.log").exists() else None,
+        "status": "ok",
+        "artifact_path": str(output_path.relative_to(REPO_ROOT)),
+        "artifact_size_bytes": output_path.stat().st_size,
+        "reused_existing_artifact": True,
+        "passage_id": passage.passage_id,
+        "passage_label": passage.label,
+        "passage_order": passage.order,
+        "passage_path": str(passage.source_path.relative_to(REPO_ROOT)),
+        "passage_generated": passage.generated,
+        "passage_word_count": passage.word_count,
+        "passage_paragraph_count": passage.paragraph_count,
+        "passage_target_word_count": passage.target_word_count,
+        "runner_script": str(spec.runner_script.relative_to(REPO_ROOT)),
+        "venv_name": spec.venv_name,
+        "top_folder_entry": spec.final_filename,
+        "manifest_path": str(manifest_path.relative_to(REPO_ROOT)) if manifest_path.exists() else None,
+        "run_dir": str(work_dir.relative_to(REPO_ROOT)),
+    }
+
+
+def run_top_finalist(
+    spec: TopFinalistSpec,
+    passage: MatrixPassageSpec,
+    output_dir: Path,
+    runs_dir: Path,
+    *,
+    force: bool = False,
+    reuse_existing: bool = False,
+) -> dict[str, object]:
+    passage_output_dir = output_dir / passage.passage_id
+    work_dir = runs_dir / passage.passage_id / spec.source_id
+    output_path = passage_output_dir / spec.final_filename
+    manifest_path = work_dir / "manifest.json"
+
+    if reuse_existing and not force and output_path.exists():
+        work_dir.mkdir(parents=True, exist_ok=True)
+        return build_reused_top_result(spec, passage, output_path, manifest_path, work_dir)
+
+    if force:
+        if work_dir.exists():
+            shutil.rmtree(work_dir)
+        if output_path.exists():
+            output_path.unlink()
+
+    passage_output_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    started_at = datetime.now(timezone.utc)
+    command = build_top_command(spec, passage.source_path, output_path, manifest_path)
+    completed = subprocess.run(
+        command,
+        cwd=REPO_ROOT,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    finished_at = datetime.now(timezone.utc)
+    log_path = write_log(work_dir, completed)
+
+    result: dict[str, object] = {
+        "source_id": spec.source_id,
+        "label": spec.label,
+        "model_family": spec.model_family,
+        "notes": spec.notes,
+        "rank": spec.rank,
+        "command": command,
+        "return_code": completed.returncode,
+        "started_at": started_at.isoformat(),
+        "finished_at": finished_at.isoformat(),
+        "log_path": str(log_path.relative_to(REPO_ROOT)),
+        "manifest_path": str(manifest_path.relative_to(REPO_ROOT)),
+        "run_dir": str(work_dir.relative_to(REPO_ROOT)),
+    }
+
+    if completed.returncode != 0:
+        result["status"] = "failed"
+        result["error"] = f"Command exited with code {completed.returncode}"
+        return result
+
+    if not output_path.exists():
+        result["status"] = "failed"
+        result["error"] = f"Expected output not found at {output_path}"
+        return result
+
+    if not manifest_path.exists():
+        result["status"] = "failed"
+        result["error"] = f"Expected manifest not found at {manifest_path}"
+        return result
+
+    try:
+        inner_manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as error:
+        result["status"] = "failed"
+        result["error"] = f"Could not parse manifest {manifest_path}: {error}"
+        return result
+
+    inner_record = inner_manifest[-1] if isinstance(inner_manifest, list) and inner_manifest else inner_manifest
+    if isinstance(inner_record, dict):
+        for key, value in inner_record.items():
+            result.setdefault(key, value)
+
+    result.update(
+        {
+            "status": "ok",
+            "input_path": str(passage.source_path.relative_to(REPO_ROOT)),
+            "output_path": str(output_path.relative_to(REPO_ROOT)),
+            "artifact_path": str(output_path.relative_to(REPO_ROOT)),
+            "artifact_size_bytes": output_path.stat().st_size,
+            "passage_id": passage.passage_id,
+            "passage_label": passage.label,
+            "passage_order": passage.order,
+            "passage_path": str(passage.source_path.relative_to(REPO_ROOT)),
+            "passage_generated": passage.generated,
+            "passage_word_count": passage.word_count,
+            "passage_paragraph_count": passage.paragraph_count,
+            "passage_target_word_count": passage.target_word_count,
+            "runner_script": str(spec.runner_script.relative_to(REPO_ROOT)),
+            "venv_name": spec.venv_name,
+            "top_folder_entry": spec.final_filename,
+        }
+    )
+    if passage.target_word_count is not None:
+        result["passage_target_word_count"] = passage.target_word_count
+    return result
+
+
+def run_matrix_mode(args: argparse.Namespace) -> int:
+    passages = load_matrix_passages(args.passage_manifest)
+    finalists = discover_top_finalists(args.top_folder)
+
+    output_dir = args.output_dir
+    runs_dir = args.runs_dir
+    if output_dir == DEFAULT_OUTPUT_DIR:
+        output_dir = DEFAULT_MATRIX_OUTPUT_DIR
+    if runs_dir == DEFAULT_RUNS_DIR:
+        runs_dir = DEFAULT_MATRIX_RUNS_DIR
+
+    output_dir.mkdir(parents=True, exist_ok=True)
+    runs_dir.mkdir(parents=True, exist_ok=True)
+
+    all_results: list[dict[str, object]] = []
+    for passage in passages:
+        passage_output_dir = output_dir / passage.passage_id
+        passage_runs_dir = runs_dir / passage.passage_id
+        passage_output_dir.mkdir(parents=True, exist_ok=True)
+        passage_runs_dir.mkdir(parents=True, exist_ok=True)
+
+        print(f"\n=== Passage {passage.order:02d}: {passage.passage_id} ===")
+        passage_results = [
+            run_top_finalist(
+                finalist,
+                passage,
+                output_dir,
+                runs_dir,
+                force=args.force,
+                reuse_existing=args.reuse_existing,
+            )
+            for finalist in finalists
+        ]
+        passage_args = SimpleNamespace(input=passage.source_path, output_dir=passage_output_dir, runs_dir=passage_runs_dir)
+        passage_manifest_path = write_manifest(passage_args, passage_results)
+        print_summary(passage_results, passage_manifest_path)
+        all_results.extend(passage_results)
+
+    overall_args = SimpleNamespace(input=args.passage_manifest, output_dir=output_dir, runs_dir=runs_dir)
+    overall_manifest_path = write_manifest(overall_args, all_results)
+    print("\nLong-form benchmark complete")
+    print(f"Manifest: {overall_manifest_path.relative_to(REPO_ROOT)}")
+
+    return 0 if all(result["status"] == "ok" for result in all_results) else 1
+
+
 def main() -> int:
     args = parse_args()
+    if args.passage_manifest is not None:
+        if not args.passage_manifest.exists():
+            raise FileNotFoundError(f"passage manifest not found: {args.passage_manifest}")
+        ensure_path_exists(args.top_folder, "Top finalist folder")
+        return run_matrix_mode(args)
+
     selected_sources = resolve_sources(args.sources)
     ensure_path_exists(args.input, "Comparison input")
     ensure_path_exists(REPO_ROOT / "scripts" / "audioChunkedKukuro.py", "Kokoro script")

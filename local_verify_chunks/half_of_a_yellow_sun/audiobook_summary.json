@@ -1,0 +1,42 @@
+{
+  "input": "library/halfOfAYellowSun/half_of_a_yellow_sun.txt",
+  "chunk_manifest": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/chunks/half_of_a_yellow_sun_manifest.json",
+  "chunk_plan": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/chunks/processing_plan.json",
+  "chunk_count": 203,
+  "render_chunk_count": 1,
+  "max_chunks": 1,
+  "chunk_metadata": {
+    "total_chunks": 203,
+    "total_characters": 899801,
+    "total_words": 163029,
+    "estimated_total_duration_seconds": 65211.6,
+    "max_chunk_size": 4500,
+    "min_chunk_size": 900,
+    "created_at": "2026-04-14T07:36:42.191949",
+    "prefix": "half_of_a_yellow_sun",
+    "source_file": "indaba1.1.txt"
+  },
+  "models": [
+    {
+      "model": "vibevoice_realtime",
+      "label": "VibeVoice realtime",
+      "chunk_count": 1,
+      "chunk_outputs": [
+        "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/chunks/chunk_0000_962035f2.wav"
+      ],
+      "final_output": "generated/local_verify_chunks_remote_single/vibevoice_realtime.wav",
+      "script_path": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/run_chunks.sh",
+      "model_run_log": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun/vibevoice_realtime/logs/model_run.log",
+      "runner_script": "scripts/mahti/run_vibevoice.py",
+      "runner_args": [
+        "--mode",
+        "realtime",
+        "--speaker-name",
+        "Mike"
+      ],
+      "status": "ok"
+    }
+  ],
+  "output_dir": "generated/local_verify_chunks_remote_single",
+  "work_dir": "generated/local_verify_chunks_remote_single/half_of_a_yellow_sun"
+}

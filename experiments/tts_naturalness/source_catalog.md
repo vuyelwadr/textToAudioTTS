@@ -14,9 +14,12 @@ This file is the working shortlist for long-form audiobook TTS, with a bias towa
 - Shared comparison environment size: about 1.4 GiB at `.venv-tts-experiments`.
 - Pocket TTS environment: dedicated `.venv-pocket-tts` so the CPU-only baseline stays isolated from the shared experiment stack.
 - Hugging Face cache size: about 3.9 GiB at `~/.cache/huggingface`.
-- Synced local comparison outputs in `experiments/tts_naturalness/generated/all_samples/`: 45 files, including `24_xtts_v2.wav`, `40_spark_tts_0_5b_clone.wav`, and `54_parler_tts_large_v1_plain.wav`.
+- Synced local comparison outputs in `experiments/tts_naturalness/generated/all_samples/`: 46 files, including `24_xtts_v2.wav`, `40_spark_tts_0_5b_clone.wav`, `54_parler_tts_large_v1_plain.wav`, and `55_moss_tts_local_transformer_clone.wav`.
 - `scripts/mahti/` now also includes a direct Parler-TTS Large CSC runner targeting slot `54_parler_tts_large_v1_plain.wav`. Retry job `33929825` completed and the output is now local.
 - `scripts/mahti/` now also includes a direct Spark-TTS CSC runner targeting slot `40_spark_tts_0_5b_clone.wav`. Retry job `33929826` completed and the output is now local.
+- `scripts/mahti/` now also includes a shared-dispatch MOSS-TTS Local runner targeting slot `55_moss_tts_local_transformer_clone.wav`. After OOM and torchcodec-save fixes, retry `33930342` completed and the output is now local.
+- Prototype-only CSC runners now also exist for KugelAudio Open (`56`), Higgs Audio (`36/37`), Voxtral-TTS (`41/42`), Echo-TTS (`78/79`), Chatterbox-Turbo (`80/81`), and VibeVoice (`82/83/84`). Those files are present in-repo but were not yet wired into the shared dispatcher or generated locally when this status block was updated.
+- The `experiments/tts_naturalness/generated/all_samples/top/all/` top-3 batch is also synced locally now, with 42 files across `qwen3_faster`, `voxcpm2`, and `vibevoice` for the 7-input top set.
 - Verified distinct-source samples in `experiments/tts_naturalness/generated/all_samples/`:
    - `01_kokoro_82m_af_alloy.wav`
    - `03_text_to_speech_online_luke_neural.mp3`
@@ -47,20 +50,31 @@ The user explicitly raised the following models and adjacent techniques in the m
 | Item | Exact target(s) | Current repo status | Required action |
 | --- | --- | --- | --- |
 | Parler large | `parler-tts/parler-tts-large-v1` | Direct CSC runner now wired; retry job `33929825` completed for slot `54_parler_tts_large_v1_plain.wav` and the WAV is local | Keep in immediate generation wave |
-| VibeVoice family | `microsoft/VibeVoice-1.5B`, `microsoft/VibeVoice-Realtime-0.5B`, docs under `github.com/microsoft/VibeVoice/tree/main/docs` | Shortlisted, but currently blocked in practice because Microsoft removed the public inference repo and left weights-only artifacts | Keep on the list, but do not treat as immediately runnable until a stable inference path is recovered |
+| VibeVoice family | `microsoft/VibeVoice-1.5B`, `microsoft/VibeVoice-Realtime-0.5B`, docs under `github.com/microsoft/VibeVoice/tree/main/docs` | Community-mirror prototype bootstrap/runner now exist for slots `82`–`84`, but they are not yet wired into the shared dispatcher and the weights remain research-use-only | Keep in the next CSC wave, but preserve the community-mirror + license caveats |
 | MOSS-TTS | `OpenMOSS-Team/MOSS-TTS-Local-Transformer` (1.7 B) + `OpenMOSS-Team/MOSS-Audio-Tokenizer` | **Wired — slot `55_moss_tts_local_transformer_clone.wav`** (voice-clone mode); runners: `scripts/mahti/bootstrap_moss_tts.sh` + `run_moss_tts.py`; pure-PyTorch, `transformers==5.0.0`; no ONNX; 24 kHz; sdpa attention on V100 | Mandatory shortlist item — Local 1.7B fits Puhti V100; voice-clone uses shared 8 s ref clip |
-| Echo-TTS | `jordand/echo-tts-base` | Not yet wired | Mandatory shortlist item; prioritize because the user specifically called it out and provided fine-tuning notes |
-| Higgs Audio TTS | `bosonai/higgs-audio-v2-generation-3B-base` | Already shortlisted, not wired | Keep in top expansion wave |
+| Echo-TTS | `jordand/echo-tts-base` | Prototype bootstrap/runner added for slots `78` / `79`; not yet wired into the shared dispatcher or generated locally | Mandatory shortlist item; prioritize because the user specifically called it out and provided fine-tuning notes |
+| Higgs Audio TTS | `bosonai/higgs-audio-v2-generation-3B-base` | Prototype bootstrap/runner added for slots `36` / `37`; not yet wired into the shared dispatcher or generated locally | Keep in top expansion wave |
 | Spark-TTS | `SparkAudio/Spark-TTS-0.5B` | Direct CSC runner now wired; retry job `33929826` completed for slot `40_spark_tts_0_5b_clone.wav` and the WAV is local | Keep in immediate generation wave |
-| KugelAudio Open | `kugelaudio/kugelaudio-0-open` and `github.com/Kugelaudio/kugelaudio-open` | Exact runnable package identified; not yet wired | Mandatory shortlist item; likely after Spark/MOSS |
+| KugelAudio Open | `kugelaudio/kugelaudio-0-open` and `github.com/Kugelaudio/kugelaudio-open` | Prototype bootstrap/runner added for slot `56`; open release uses preset voices only; not yet wired into the shared dispatcher or generated locally | Mandatory shortlist item; likely after Spark/MOSS |
 | Qwen3-TTS | `Qwen/Qwen3-TTS-12Hz-1.7B-*` | Already wired on CSC | Keep in primary comparison set |
-| Voxtral-TTS | `mistralai/Voxtral-4B-TTS-2603` | Already shortlisted, not wired | Keep in top expansion wave |
+| Voxtral-TTS | `mistralai/Voxtral-4B-TTS-2603` | Prototype bootstrap/runner added for slots `41` / `42`; not yet wired into the shared dispatcher or generated locally | Keep in top expansion wave |
 | Fish Audio TTS | `fishaudio/s2-pro`, `github.com/fishaudio/fish-speech` | Already wired on CSC | Keep in primary comparison set |
-| Chatterbox-Turbo | `ResembleAI/chatterbox-turbo` | Already shortlisted, not wired | Keep in top expansion wave |
+| Chatterbox-Turbo | `ResembleAI/chatterbox-turbo` | Prototype bootstrap/runner added for slots `80` / `81`; not yet wired into the shared dispatcher or generated locally | Keep in top expansion wave |
 | GPT-SoVITS | `github.com/RVC-Boss/GPT-SoVITS` | Already wired on CSC | Keep in primary comparison set |
 | Sesame CSM-1B | `sesame/csm-1b` | Already wired on CSC | Keep in primary comparison set |
 | Kyutai TTS | `github.com/kyutai-labs/delayed-streams-modeling`, `kyutai/pocket-tts` | Already wired on CSC plus local Pocket TTS baseline | Keep in primary comparison set |
 | F5-TTS | `SWivid/F5-TTS` | Already wired on CSC | Keep in primary comparison set |
+
+## Latest Prototype Wave Status
+
+| Model | Scripts | Slots | Current state |
+| --- | --- | --- | --- |
+| KugelAudio Open | `bootstrap_kugelaudio_open.sh`, `run_kugelaudio_open.py` | `56` | Prototype exists; preset-voice only; not yet shared-dispatch wired or generated locally |
+| Higgs Audio | `bootstrap_higgs_audio.sh`, `run_higgs_audio.py` | `36`, `37` | Prototype exists; not yet shared-dispatch wired or generated locally |
+| Voxtral-TTS | `bootstrap_voxtral.sh`, `run_voxtral.py` | `41`, `42` | Prototype exists; not yet shared-dispatch wired or generated locally |
+| Echo-TTS | `bootstrap_echo_tts.sh`, `run_echo_tts.py` | `78`, `79` | Prototype exists; not yet shared-dispatch wired or generated locally |
+| Chatterbox-Turbo | `bootstrap_chatterbox_turbo.sh`, `run_chatterbox_turbo.py` | `80`, `81` | Prototype exists; not yet shared-dispatch wired or generated locally |
+| VibeVoice | `bootstrap_vibevoice.sh`, `run_vibevoice.py` | `82`, `83`, `84` | Community-mirror prototype exists; not yet shared-dispatch wired or generated locally |
 
 ## User-Reported Tuning And Post-Processing Leads
 
@@ -942,7 +956,7 @@ Each entry covers: type, parameters, license, VRAM/compute needs, integration pa
 | Model | Reason |
 |---|---|
 | **ChatTTS** | Non-commercial license; deliberately adds noise/compression as anti-misuse measure. Not suitable for naturalness evaluation. |
-| **VibeVoice inference code** | Microsoft removed inference code from GitHub (Sept 2025); weights-only status on HF. Revisit if code is restored. |
+| **Official VibeVoice inference repo** | Microsoft removed the official GitHub inference repo (Sept 2025). Use the community-mirror prototype path tracked above instead, with research-use-only weight caveats. |
 | **NVIDIA Magpie** (self-hosted) | NVIDIA license requires NIM API use only; no freely available self-hosting weights. Incompatible with CSC integration pattern. |
 | **Bark (Suno)** | Non-commercial for generated audio; too slow for batch naturalness evaluation. Use only as creative/sound-effects reference. |
 | **Supertonic-2** (commercial) | OpenRAIL-M restricts some commercial use — review before publishing generated audio. Fine for internal research. |

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "usage: scripts/mahti/submit_model.sh <model-id> [--cluster auto|mahti|puhti] [--mode smoke|full] [runner args...]" >&2
+    echo "usage: scripts/mahti/submit_model.sh <model-id> [--cluster auto|mahti|puhti] [--mode smoke|full] [submit options...] [-- runner args...]" >&2
     exit 2
 fi
 
@@ -49,6 +49,12 @@ resolve_runtime() {
         faster-qwen3-tts) printf '%s\n' "02:00:00" ;;
         kyutai-tts) printf '%s\n' "01:30:00" ;;
         moss-tts) printf '%s\n' "02:00:00" ;;
+        kugelaudio-open) printf '%s\n' "03:00:00" ;;
+        echo-tts) printf '%s\n' "03:00:00" ;;
+        higgs-audio) printf '%s\n' "03:00:00" ;;
+        chatterbox-turbo) printf '%s\n' "01:00:00" ;;
+        voxtral) printf '%s\n' "03:00:00" ;;
+        vibevoice) printf '%s\n' "02:00:00" ;;
         *)
             echo "unknown model id: $1" >&2
             exit 2
@@ -62,6 +68,12 @@ resolve_mem() {
     # Return empty string to use the cluster default.
     case "$1" in
         moss-tts) printf '%s\n' "24G" ;;
+        kugelaudio-open) printf '%s\n' "48G" ;;
+        echo-tts) printf '%s\n' "32G" ;;
+        higgs-audio) printf '%s\n' "32G" ;;
+        chatterbox-turbo) printf '%s\n' "16G" ;;
+        voxtral) printf '%s\n' "48G" ;;
+        vibevoice) printf '%s\n' "24G" ;;
         *) printf '%s\n' "" ;;
     esac
 }
@@ -109,6 +121,11 @@ while [[ $# -gt 0 ]]; do
         --mem)
             MEM_OVERRIDE="$2"
             shift 2
+            ;;
+        --)
+            shift
+            RUNNER_ARGS+=("$@")
+            break
             ;;
         *)
             RUNNER_ARGS+=("$1")

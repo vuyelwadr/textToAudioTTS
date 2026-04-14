@@ -136,7 +136,9 @@ case "${TMPDIR:-}" in
 esac
 export TMP="${TMP:-$TMPDIR}"
 export TEMP="${TEMP:-$TMPDIR}"
-export PIP_BUILD_TRACKER="${PIP_BUILD_TRACKER:-$TMPDIR/pip-build-tracker}"
+if [[ -z "${PIP_BUILD_TRACKER:-}" ]]; then
+    export PIP_BUILD_TRACKER="$(mktemp -d "$TMPDIR/pip-build-tracker-${SLURM_JOB_ID:-$$}-XXXXXX")"
+fi
 export MAHTI_LOCK_ROOT="${MAHTI_LOCK_ROOT:-$MAHTI_PROJECT_ROOT/.locks}"
 
 mkdir -p \

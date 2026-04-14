@@ -13,13 +13,17 @@ This document captures the approved takeover plan plus the user prompts that dro
   - `experiments/tts_naturalness/generated/all_samples/32_csm_1b_plain.wav`
   - `experiments/tts_naturalness/generated/all_samples/76_csm_1b_context_clone.wav`
 - The CSM clone path now bypasses TorchCodec by loading prompt audio with `soundfile`, passing waveform arrays directly into the Hugging Face chat template, and casting prompt audio to the model dtype before generation.
-- The local comparison folder now has 43 synced outputs, and `experiments/tts_naturalness/generated/all_samples/24_xtts_v2.wav` is now present locally.
-- XTTS v2 is now running again on Puhti with an isolated Python 3.11 env, scratch-backed `TTS_HOME`, scratch-backed matplotlib cache, and non-interactive Coqui CPML consent so the old Python 3.12 + quota + prompt failures do not recur.
-- The latest XTTS rerun exposed two more compatibility blockers after package install: Coqui XTTS checkpoint loading breaks under newer PyTorch `weights_only=True` defaults, and the pip-resolved Torch 2.11 CUDA 13 stack is newer than the current Puhti driver. The XTTS bootstrap is now pinned to `torch==2.3.1` and `torchaudio==2.3.1`, and a clean rerun is active as job `33929715`.
+- The local comparison folder now has 46 synced outputs, and `experiments/tts_naturalness/generated/all_samples/24_xtts_v2.wav`, `40_spark_tts_0_5b_clone.wav`, `54_parler_tts_large_v1_plain.wav`, and `55_moss_tts_local_transformer_clone.wav` are now present locally.
+- The `experiments/tts_naturalness/generated/all_samples/top/all/` comparison batch is now synced locally too, with 42 files across `qwen3_faster`, `voxcpm2`, and `vibevoice` for the 7-input top-3 test set.
+- XTTS v2 is now fully completed on Puhti with an isolated Python 3.11 env, scratch-backed `TTS_HOME`, scratch-backed matplotlib cache, and non-interactive Coqui CPML consent so the old Python 3.12 + quota + prompt failures do not recur.
+- The key XTTS compatibility fix was pinning `torch==2.3.1` and `torchaudio==2.3.1` after newer PyTorch `weights_only=True` behavior broke Coqui checkpoint loading and the pip-resolved Torch 2.11 / CUDA 13 stack proved too new for the current Puhti driver.
 - Sonnet research confirmed `FunAudioLLM/Fun-CosyVoice3-0.5B-2512` as the strongest next unwired slot-31 candidate, but the latest user directive also elevates `parler-tts/parler-tts-large-v1`, the VibeVoice family/docs, `jordand/echo-tts-base`, MOSS-TTS, Higgs Audio, Spark-TTS, and `Kugelaudio/kugelaudio-open` to mandatory shortlist items rather than optional follow-ups.
-- The mandatory-model research pass refined that shortlist: direct `parler-tts/parler-tts-large-v1` CSC wiring now targets slot `54_parler_tts_large_v1_plain.wav`; Spark-TTS remains a top practical next add; `OpenMOSS-Team/MOSS-TTS` and `kugelaudio/kugelaudio-0-open` are viable follow-ups; and the current VibeVoice family is effectively blocked because Microsoft removed the public inference repo and left weights-only model artifacts.
-- Parler-TTS Large is now running on Puhti as retry job `33929825`. The first attempt showed that Parler's T5 text encoder needs `attn_implementation="eager"` on the current stack, and that fix is now applied.
-- Spark-TTS is now also directly wired on CSC as slot `40_spark_tts_0_5b_clone.wav`, with retry job `33929826` active. The first attempt hit project-storage quota in the Parler/Spark env area, so Spark now uses the work-root venv path before retrying. The current Spark path uses the shared reference audio/transcript and keeps the first run focused on the user's real zero-shot clone use case instead of the control-token UI mode.
+- The mandatory-model research pass refined that shortlist: direct `parler-tts/parler-tts-large-v1` CSC wiring now targets slot `54_parler_tts_large_v1_plain.wav`; Spark-TTS remains a top practical next add; `OpenMOSS-Team/MOSS-TTS` and `kugelaudio/kugelaudio-0-open` are viable follow-ups; and VibeVoice now has a community-mirror prototype path even though Microsoft removed the official inference repo and the remaining weights stay research-only.
+- Parler-TTS Large completed on Puhti as retry job `33929825`, and `54_parler_tts_large_v1_plain.wav` is now synced locally. The first attempt showed that Parler's T5 text encoder needs `attn_implementation="eager"` on the current stack, and that fix is now applied.
+- Spark-TTS is now also directly wired on CSC as slot `40_spark_tts_0_5b_clone.wav`, and retry job `33929826` completed successfully. The first attempt hit project-storage quota in the Parler/Spark env area, so Spark now uses the work-root venv path. The current Spark path uses the shared reference audio/transcript and keeps the first run focused on the user's real zero-shot clone use case instead of the control-token UI mode.
+- MOSS-TTS Local is now fully integrated through the shared CSC dispatch path. Retry `33930167` hit the old 10G Slurm memory limit, retry `33930238` exposed a torchaudio/torchcodec save-path failure, retry `33930342` succeeded, and redundant rerun `33930416` was cancelled. `55_moss_tts_local_transformer_clone.wav` is now synced locally.
+- A second prototype wave now exists in-repo for `kugelaudio/kugelaudio-0-open`, `jordand/echo-tts-base`, `bosonai/higgs-audio-v2-generation-3B-base`, `ResembleAI/chatterbox-turbo`, `mistralai/Voxtral-4B-TTS-2603`, and the VibeVoice family. Those runners are present under `scripts/mahti/`, but they are not yet wired into the shared `submit_model.sh` / `run_model.slurm` path and have not yet produced local comparison WAVs.
+- VibeVoice is no longer fully blocked: a community-mirror prototype path now exists, but the official Microsoft repo is still gone and the Hugging Face weights remain research-use-only.
 
 ## Approved execution plan
 
@@ -253,6 +257,55 @@ doesn’t always feel connected to the text)
 https://huggingface.co/SWivid/F5-TTS  https://github.com/swivid/f5-tts  write doen ths 
 exact message adn add ALLL thse models every single oen ere to your list an continue to
  generate pelse "
+```
+
+#### Current session message 7
+
+Source: current CLI session
+
+```text
+dont use local cpu most fo tie time?? use contecxt mcp deploy e.g sonnet subagent to mine see what previous agent did how it did it how it e.g installed stuff an dall and just do all thise so make sure it all works i want things to run on puhti if possble. unless its really quick e.g small kukoro model can easily run ehre for SHORT generation btu evne kukoro for long audis si slow on cpu. (ill be using the bst one to generate hours of audiobooks e.g 10h plus for a single audiobook kina like thsi already doen my locla kukoro that takes in txt adn chunks it generats audio in chunks etc. so thats final stake ane even thoug kukoro is about 100md generation even 1h+ audiobook locallt takes forever whihc is why i want the stuff generated on gpu so i ahve the code to easily do it when i chosoe the bst one. go pelse greta job)
+```
+
+#### Current session message 8
+
+Source: current CLI session
+
+```text
+continue pelse great job i already see so much new output
+```
+
+#### Current session message 9
+
+Source: current CLI session
+
+```text
+· 3.9 KiB)
+  /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/experiments/tts_naturalness/source_catalog.md adn /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/docs/tts_takeover_context.md remmebr to actually fo through documentaiton see wahst been donen dresearch ed and contiue
+```
+
+#### Current session message 10
+
+Source: current CLI session
+
+```text
+did you gegerate all?? you cna now access  sesame/csm-1b its unblocked so make sure whatever you havent generatd is i see /Users/ruwodda/Documents/Personal/Repos/textToAudioTTS/experiments/tts_naturalness/generated/all_samples deosnt look like it has all
+```
+
+#### Current session message 11
+
+Source: current CLI session
+
+```text
+kep going keep generating pesle  still so much more to do
+```
+
+#### Current session message 12
+
+Source: current CLI session
+
+```text
+Fleet deployed: remmber fro this entire task can and ashould sue subaegnts as youve been very slow all remaining work doen with subagents help pelse remmber request was this "oi hoppe yopu also have models like https://huggingface.co/parler-tts/parler-tts-large-v1 https://github.com/huggingface/parler-tts?tab=readme-ov-file adn that oif not add them immediately. thsi too mandatory https://github.com/microsoft/VibeVoice this too https://github.com/microsoft/VibeVoice/blob/main/docs/vibevoice-tts.md bascailly try all these hre https://github.com/microsoft/VibeVoice/tree/main/docs these too MOSS-TTS Qwen3-TTS Voxtral-TTS Fish-AudioTTS Chatterbox-Turbo this too Echo-TTS https://huggingface.co/jordand/echo-tts-base https://huggingface.co/microsoft/VibeVoice-1.5B https://github.com/RVC-Boss/GPT-SoVITS https://huggingface.co/sesame/csm-1b both of thse too https://github.com/kyutai-labs/delayed-streams-modeling/ this is must https://huggingface.co/fishaudio/s2-pro https://github.com/fishaudio/fish-speech https://github.com/Kugelaudio/kugelaudio-open read this and chosoe the top ones https://www.reddit.com/r/LocalLLaMA/comments/1r2hbsl/comment/o4xgonb/?share_id=HnJWpHy7 LjfYSYzYqrGG-&utm_content=2&utm_medium=android_app&utm_name=androidcss&utm_source=share &utm_term=1 EchoTTS (44 kHz) > Qwen3-TTS (24 kHz) > Higgs-Audio-TTS (24 kHz) > Spark-TTS (16 kHz) Spark-tts(very depended of the prompt audio so it may be much worse then others)>Qwen3-TTS(very close and work much better across wide range of prompt audio)>Higgs-Audio-TTS(too much variation)>EchoTTS( still sounds quite natural, but it doesn’t always feel connected to the text) https://github.com/kyutai-labs/pocket-tts that too https://huggingface.co/SWivid/F5-TTS https://github.com/swivid/f5-tts write doen ths exact message adn add ALLL thse models every single oen ere to your list an continue to generate pelse " including all other models ALL h rest in your plan so add and run
 ```
 
 ### Recovered local Copilot / VS Code Insiders messages
