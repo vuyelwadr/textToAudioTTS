@@ -10,9 +10,11 @@ from __future__ import annotations
 
 import argparse
 from bisect import bisect_right
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from difflib import SequenceMatcher
 import json
 import math
+import multiprocessing
 import os
 import random
 import re
@@ -108,6 +110,7 @@ SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
 CHUNK_TEXT_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.txt$")
 CHUNK_AUDIO_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.wav$")
 ALIGNMENT_TOKEN_PATTERN = re.compile(r"[0-9A-Za-z]+(?:['’][0-9A-Za-z]+)*")
+_WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
 
 
 def require_binary(name: str) -> str:
@@ -246,11 +249,25 @@ def build_line_token_ranges(line_layouts: list[LineLayout]) -> tuple[list[str], 
     return tokens, ranges
 
 
+def resolve_visible_cuda_devices() -> list[str]:
+    visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if visible_devices and visible_devices not in {"-1", "none", "None"}:
+        return [token.strip() for token in visible_devices.split(",") if token.strip()]
+
+    try:
+        import torch
+    except Exception:
+        return []
+
+    if not torch.cuda.is_available():
+        return []
+    return [str(index) for index in range(torch.cuda.device_count())]
+
+
 def resolve_asr_device(preferred: str) -> str:
     if preferred != "auto":
         return preferred
-    visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
-    if visible_devices and visible_devices not in {"-1", "none", "None"}:
+    if resolve_visible_cuda_devices():
         return "cuda"
     return "cpu"
 
@@ -289,8 +306,12 @@ def transcribe_audio_words(
     except ImportError as exc:
         raise RuntimeError("faster-whisper is required for audio-aligned active-line timing") from exc
 
-    compute_type = "float16" if device == "cuda" else "int8"
-    model = WhisperModel(model_name, device=device, compute_type=compute_type)
+    cache_key = (model_name, device)
+    model = _WHISPER_MODEL_CACHE.get(cache_key)
+    if model is None:
+        compute_type = "float16" if device == "cuda" else "int8"
+        model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        _WHISPER_MODEL_CACHE[cache_key] = model
     segments, _ = model.transcribe(
         str(audio_path),
         beam_size=5,
@@ -441,6 +462,92 @@ def assign_line_timing_from_audio_asr(
     return resolved_lines, match_ratio
 
 
+def assign_line_timing_within_span(
+    line_layouts: list[LineLayout],
+    *,
+    start_time: float,
+    end_time: float,
+) -> list[LineLayout]:
+    if not line_layouts:
+        return []
+
+    cursor = start_time
+    total_weight = sum(max(1, line.word_count) for line in line_layouts)
+    remaining_weight = total_weight
+    resolved_lines: list[LineLayout] = []
+
+    for index, line in enumerate(line_layouts):
+        weight = max(1, line.word_count)
+        if index == len(line_layouts) - 1:
+            line.start = cursor
+            line.end = max(line.start + 0.01, end_time)
+        else:
+            remaining_span = max(0.01, end_time - cursor)
+            slice_duration = remaining_span * (weight / max(1, remaining_weight))
+            line.start = cursor
+            line.end = max(line.start + 0.01, min(end_time, cursor + slice_duration))
+            cursor = line.end
+            remaining_weight -= weight
+        resolved_lines.append(line)
+
+    return resolved_lines
+
+
+def _align_chunk_asr_shard(
+    chunk_tasks: list[dict[str, object]],
+    *,
+    model_name: str,
+    device: str,
+    cache_dir: str | None,
+    cuda_visible_device: str | None,
+) -> list[dict[str, object]]:
+    if device == "cuda" and cuda_visible_device:
+        os.environ["CUDA_VISIBLE_DEVICES"] = cuda_visible_device
+
+    global _WHISPER_MODEL_CACHE
+    _WHISPER_MODEL_CACHE = {}
+
+    shard_results: list[dict[str, object]] = []
+    cache_dir_path = Path(cache_dir) if cache_dir else None
+
+    for task in chunk_tasks:
+        chunk_lines = [LineLayout(**line_layout) for line_layout in task["chunk_lines"]]
+        chunk_duration = float(task["chunk_duration"])
+        time_offset = float(task["time_offset"])
+        try:
+            aligned_lines, match_ratio = assign_line_timing_from_audio_asr(
+                chunk_lines,
+                Path(task["chunk_audio_path"]),
+                duration=chunk_duration,
+                model_name=model_name,
+                device=device,
+                cache_dir=cache_dir_path,
+                time_offset=time_offset,
+            )
+        except RuntimeError as exc:
+            print(
+                f"warning: chunk {int(task['chunk_index'])} fell back to chunk timing: {exc}",
+                file=sys.stderr,
+                flush=True,
+            )
+            aligned_lines = assign_line_timing_within_span(
+                chunk_lines,
+                start_time=time_offset,
+                end_time=time_offset + chunk_duration,
+            )
+            match_ratio = 0.0
+        shard_results.append(
+            {
+                "chunk_index": int(task["chunk_index"]),
+                "expected_word_total": int(task["expected_word_total"]),
+                "match_ratio": float(match_ratio),
+                "aligned_lines": [asdict(line) for line in aligned_lines],
+            }
+        )
+
+    return shard_results
+
+
 def is_heading_block(text: str) -> bool:
     stripped = text.strip()
     if not stripped:
@@ -475,20 +582,24 @@ def parse_blocks(text: str) -> list[Block]:
 
 
 def probe_audio_duration(audio_path: Path) -> float:
-    ffprobe = require_binary("ffprobe")
-    command = [
-        ffprobe,
-        "-v",
-        "error",
-        "-show_entries",
-        "format=duration",
-        "-of",
-        "json",
-        str(audio_path),
-    ]
-    result = subprocess.run(command, check=True, capture_output=True, text=True)
-    payload = json.loads(result.stdout)
-    duration = float(payload["format"]["duration"])
+    ffprobe_path = shutil.which("ffprobe")
+    if ffprobe_path:
+        command = [
+            ffprobe_path,
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "json",
+            str(audio_path),
+        ]
+        result = subprocess.run(command, check=True, capture_output=True, text=True)
+        payload = json.loads(result.stdout)
+        duration = float(payload["format"]["duration"])
+    else:
+        info = sf.info(str(audio_path))
+        duration = float(info.duration)
     if duration <= 0:
         raise RuntimeError(f"Audio duration must be positive, got {duration}")
     return duration
@@ -1050,6 +1161,7 @@ def assign_line_timing_from_chunk_asr(
     resolved_lines: list[LineLayout] = []
     weighted_match_total = 0.0
     expected_word_total = 0
+    chunk_tasks: list[dict[str, object]] = []
 
     for chunk_timing in chunk_timings:
         chunk_lines = lines_by_chunk.get(chunk_timing.chunk_index, [])
@@ -1059,18 +1171,61 @@ def assign_line_timing_from_chunk_asr(
         if chunk_audio_path is None:
             raise RuntimeError(f"Missing audio file for chunk {chunk_timing.chunk_index}")
         chunk_duration = max(0.01, chunk_timing.end_time - chunk_timing.start_time)
-        aligned_lines, match_ratio = assign_line_timing_from_audio_asr(
-            chunk_lines,
-            chunk_audio_path,
-            duration=chunk_duration,
+        chunk_tasks.append(
+            {
+                "chunk_index": chunk_timing.chunk_index,
+                "chunk_audio_path": str(chunk_audio_path),
+                "chunk_duration": chunk_duration,
+                "time_offset": chunk_timing.start_time,
+                "expected_word_total": sum(max(1, line.word_count) for line in chunk_lines),
+                "chunk_lines": [asdict(line) for line in chunk_lines],
+            }
+        )
+
+    if device == "cuda":
+        cuda_devices = resolve_visible_cuda_devices()
+    else:
+        cuda_devices = []
+
+    if device == "cuda" and len(cuda_devices) > 1 and len(chunk_tasks) > 1:
+        shard_count = min(len(cuda_devices), len(chunk_tasks))
+        shards = [[] for _ in range(shard_count)]
+        for task_index, chunk_task in enumerate(chunk_tasks):
+            shards[task_index % shard_count].append(chunk_task)
+
+        with ProcessPoolExecutor(
+            max_workers=shard_count,
+            mp_context=multiprocessing.get_context("spawn"),
+        ) as executor:
+            futures = [
+                executor.submit(
+                    _align_chunk_asr_shard,
+                    shard,
+                    model_name=model_name,
+                    device=device,
+                    cache_dir=str(cache_dir) if cache_dir else None,
+                    cuda_visible_device=cuda_devices[index],
+                )
+                for index, shard in enumerate(shards)
+                if shard
+            ]
+            shard_results: list[dict[str, object]] = []
+            for future in as_completed(futures):
+                shard_results.extend(future.result())
+    else:
+        shard_results = _align_chunk_asr_shard(
+            chunk_tasks,
             model_name=model_name,
             device=device,
-            cache_dir=cache_dir,
-            time_offset=chunk_timing.start_time,
+            cache_dir=str(cache_dir) if cache_dir else None,
+            cuda_visible_device=cuda_devices[0] if cuda_devices else None,
         )
-        weighted_match_total += match_ratio * sum(max(1, line.word_count) for line in chunk_lines)
-        expected_word_total += sum(max(1, line.word_count) for line in chunk_lines)
-        resolved_lines.extend(aligned_lines)
+
+    for result in sorted(shard_results, key=lambda item: int(item["chunk_index"])):
+        chunk_word_total = int(result["expected_word_total"])
+        weighted_match_total += float(result["match_ratio"]) * chunk_word_total
+        expected_word_total += chunk_word_total
+        resolved_lines.extend(LineLayout(**line_layout) for line_layout in result["aligned_lines"])
 
     resolved_lines.sort(key=lambda item: (item.start, item.index))
     overall_match_ratio = weighted_match_total / max(1, expected_word_total)

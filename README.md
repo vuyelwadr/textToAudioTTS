@@ -83,7 +83,7 @@ The monitor shows:
 
 The reported speed is a live estimate, not a lab benchmark.
 
-It is computed from the chunk files currently present in the output tree divided by the job elapsed time. On a resumed run, that means chunks that already existed before the current job started are still counted, so the average can look faster than the true incremental throughput. The model-specific line is usually more meaningful than the cluster summary; the cluster summary also aggregates all visible completed chunks on that cluster.
+`monitor_tts_progress.sh` now computes speed and ETA from the chunks written by the current job, not from every chunk WAV already present in the run tree. On resumed runs the monitor still shows the total completion as `done / total`, but the throughput and ETA are based only on files whose `mtime` falls within the current job runtime window. The cluster summary uses the same current-job basis.
 
 ## What works
 
@@ -158,6 +158,7 @@ python scripts/make_autoscroll_video.py \
 ### Notes
 
 - `ffmpeg` must be installed and available on `PATH`.
+- The local active-line ASR path uses `faster-whisper`, so `auto` means CUDA when available and CPU otherwise. This path does not use Apple `mps`.
 - The active-line render uses `faster-whisper`. An easy way to run it without editing the repo environment is:
 
 ```bash
@@ -171,6 +172,60 @@ python scripts/make_autoscroll_video.py \
 
 - The renderer matches chunk files by chunk id, so the chunk text directory can contain more chunks than the local verification audio directory. Only overlapping chunk ids are used.
 - The red underline is only as accurate as the text/audio pair. If the WAV was generated from different text than the chunk text files, the underline will drift.
+
+### Cluster video generation
+
+For future full-book runs on CSC, generate the video inside the same job allocation after the audiobook finishes:
+
+```bash
+MODE=full PARALLEL_MODELS=1 FORCE=0 GENERATE_VIDEO=1 \
+VIDEO_MODEL=qwen3_faster_clone VIDEO_ASR_DEVICE=cuda \
+sbatch --account project_2010549 \
+  --partition gpusmall \
+  --gres gpu:a100:2,nvme:900 \
+  --cpus-per-task 32 \
+  scripts/mahti/run_half_of_a_yellow_sun.sh
+```
+
+If you only want the video step for an already-generated audiobook, use:
+
+```bash
+CSC_PROJECT=project_2010549 \
+bash scripts/mahti/submit_audiobook_video.sh --cluster mahti --mode full -- \
+  --summary /scratch/project_2010549/$USER/textToAudioTTS-mahti/generated/audiobooks-half_of_a_yellow_sun-full/audiobook_summary.json \
+  --model qwen3_faster_clone \
+  --show-active-line \
+  --active-line-timing asr \
+  --active-line-asr-device cuda
+```
+
+The current chunk-ASR path in `scripts/make_autoscroll_video.py` reuses `faster-whisper` models and fans chunk alignment across all visible GPUs in the allocation. The standalone submit helper requests 2 GPUs in `full` mode on both Mahti and Puhti so the video step can use both.
+
+## CSC billing notes
+
+These figures are from CSC Docs and should be treated as the source of truth when sizing jobs:
+
+- Mahti GPU billing: each reserved A100 GPU consumes `100 GPU BU/hour`; an A100 slice (`a100_1g.5gb`) consumes `15 GPU BU/hour`; reserved NVMe consumes `0.01 GPU BU/hour` per GiB. Memory is not billed separately on Mahti GPU partitions.
+- Puhti GPU billing: `Total GPU BU = (NCores * 1 + MemGiBs * 0.1 + NVMeGiBs * 0.006 + NGPUs * 60) * walltime hours`.
+- Billing is based on granted resources and elapsed job time, not achieved utilization. If you reserve 2 GPUs for 1 hour on Mahti, that is `200 GPU BU` plus any NVMe charge even if one GPU is idle.
+- If 2 GPUs make the job finish in half the time, the GPU part of the total cost is roughly unchanged. Example on Mahti with the same NVMe request:
+  - `1 x A100` for `2h` = `200 GPU BU`
+  - `2 x A100` for `1h` = `200 GPU BU`
+  - If scaling is worse than linear, the total GPU BU goes up.
+
+Useful partition limits:
+
+- Mahti `gputest`: up to `4` GPUs, `15 minutes`
+- Mahti `gpusmall`: up to `2` GPUs, `36 hours`
+- Mahti `gpumedium`: up to `24` GPUs, `36 hours`
+- Puhti `gputest`: up to `8` GPUs, `15 minutes`
+- Puhti `gpu`: up to `80` GPUs, `3 days`
+
+Official docs:
+
+- CSC billing overview: https://docs.csc.fi/accounts/billing/
+- Mahti and Puhti BU formulas: https://docs.csc.fi/computing/hpc-billing/
+- Partition limits for Puhti and Mahti: https://docs.csc.fi/computing/running/batch-job-partitions/
 
 ## More detail
 
