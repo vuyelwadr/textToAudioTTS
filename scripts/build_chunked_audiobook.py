@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import json
 import os
 import shlex
@@ -156,6 +157,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Chunk the text and print commands without invoking TTS",
     )
+    parser.add_argument(
+        "--parallel-models",
+        action="store_true",
+        help="Render multiple models concurrently, one CUDA device per model",
+    )
     return parser.parse_args()
 
 
@@ -186,6 +192,26 @@ def chunk_input_text(
 
     manifest_path = Path(manifest_path_str)
     plan_path = Path(plan_path_str)
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    chunks = sorted(manifest["chunks"], key=lambda chunk: int(chunk["chunk_id"]))
+    chunk_files = [chunk_root / chunk["filename"] for chunk in chunks]
+
+    for chunk_file in chunk_files:
+        ensure_path(chunk_file, "Chunk text file")
+
+    return manifest_path, plan_path, chunk_files, manifest
+
+
+def load_chunk_manifest(
+    input_path: Path,
+    chunk_root: Path,
+) -> tuple[Path, Path, list[Path], dict]:
+    manifest_path = chunk_root / f"{input_path.stem}_manifest.json"
+    plan_path = chunk_root / "processing_plan.json"
+
+    if not manifest_path.exists():
+        raise FileNotFoundError(f"Chunk manifest not found: {manifest_path}")
+
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     chunks = sorted(manifest["chunks"], key=lambda chunk: int(chunk["chunk_id"]))
     chunk_files = [chunk_root / chunk["filename"] for chunk in chunks]
@@ -227,6 +253,18 @@ def build_batch_runner_args(
         if reference_text_file is not None:
             runner_args.extend(["--reference-text-file", str(reference_text_file)])
     return runner_args
+
+
+def resolve_cuda_visible_devices() -> list[str]:
+    raw_value = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if not raw_value or raw_value.lower() == "all":
+        return []
+
+    return [
+        device
+        for device in (part.strip() for part in raw_value.split(","))
+        if device and device.lower() not in {"none"}
+    ]
 
 
 def write_model_script(
@@ -407,6 +445,7 @@ def render_model(
     reference_text_file: Path | None,
     force: bool,
     dry_run: bool,
+    cuda_visible_device: str | None = None,
 ) -> dict:
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
@@ -439,12 +478,16 @@ def render_model(
         expected_outputs = chunk_outputs
     else:
         print(f"[run] {spec.label}: {script_path.name}")
+        run_env = os.environ.copy()
+        if cuda_visible_device is not None:
+            run_env["CUDA_VISIBLE_DEVICES"] = cuda_visible_device
         with model_run_log.open("w", encoding="utf-8") as log_handle:
             subprocess.run(
                 ["bash", str(script_path)],
                 cwd=REPO_ROOT,
                 stdout=log_handle,
                 stderr=subprocess.STDOUT,
+                env=run_env,
                 check=True,
             )
         expected_outputs = chunk_outputs
@@ -519,13 +562,26 @@ def main() -> int:
 
         shutil.rmtree(chunk_root)
 
-    manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
-        args.input,
-        chunk_root,
-        chunk_size=args.chunk_size,
-        min_chunk_size=args.min_chunk_size,
-        chunk_workers=args.chunk_workers,
-    )
+    if not args.force:
+        try:
+            manifest_path, plan_path, chunk_files, manifest = load_chunk_manifest(args.input, chunk_root)
+            print(f"Reusing existing chunk manifest: {manifest_path}")
+        except FileNotFoundError:
+            manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
+                args.input,
+                chunk_root,
+                chunk_size=args.chunk_size,
+                min_chunk_size=args.min_chunk_size,
+                chunk_workers=args.chunk_workers,
+            )
+    else:
+        manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
+            args.input,
+            chunk_root,
+            chunk_size=args.chunk_size,
+            min_chunk_size=args.min_chunk_size,
+            chunk_workers=args.chunk_workers,
+        )
     total_chunk_count = len(chunk_files)
 
     if args.max_chunks is not None:
@@ -542,23 +598,70 @@ def main() -> int:
     print(f"Chunk output dir: {chunk_root}")
 
     run_summaries = []
-    for model_name in args.models:
-        if args.force:
-            model_dir = work_dir / model_name
-            if model_dir.exists():
-                cleanup_work_dir(model_dir)
-        run_summaries.append(
-            render_model(
-                model_name,
-                chunk_files,
-                model_root=work_dir,
-                output_dir=output_dir,
-                reference_audio=args.reference_audio,
-                reference_text_file=args.reference_text_file,
-                force=args.force,
-                dry_run=args.dry_run,
+    if args.parallel_models and len(args.models) > 1:
+        cuda_devices = resolve_cuda_visible_devices()
+        if len(cuda_devices) < len(args.models):
+            visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
+            raise RuntimeError(
+                "--parallel-models requires one visible CUDA device per model; "
+                f"found {len(cuda_devices)} from CUDA_VISIBLE_DEVICES={visible!r}"
             )
-        )
+
+        if args.force:
+            for model_name in args.models:
+                model_dir = work_dir / model_name
+                if model_dir.exists():
+                    cleanup_work_dir(model_dir)
+
+        results_by_model: dict[str, dict] = {}
+        errors: list[tuple[str, Exception]] = []
+        with ThreadPoolExecutor(max_workers=len(args.models)) as executor:
+            futures = {
+                executor.submit(
+                    render_model,
+                    model_name,
+                    chunk_files,
+                    model_root=work_dir,
+                    output_dir=output_dir,
+                    reference_audio=args.reference_audio,
+                    reference_text_file=args.reference_text_file,
+                    force=args.force,
+                    dry_run=args.dry_run,
+                    cuda_visible_device=cuda_devices[index],
+                ): model_name
+                for index, model_name in enumerate(args.models)
+            }
+
+            for future in as_completed(futures):
+                model_name = futures[future]
+                try:
+                    results_by_model[model_name] = future.result()
+                except Exception as exc:
+                    errors.append((model_name, exc))
+
+        if errors:
+            details = "; ".join(f"{model}: {exc}" for model, exc in errors)
+            raise RuntimeError(f"Parallel model rendering failed: {details}")
+
+        run_summaries = [results_by_model[model_name] for model_name in args.models]
+    else:
+        for model_name in args.models:
+            if args.force:
+                model_dir = work_dir / model_name
+                if model_dir.exists():
+                    cleanup_work_dir(model_dir)
+            run_summaries.append(
+                render_model(
+                    model_name,
+                    chunk_files,
+                    model_root=work_dir,
+                    output_dir=output_dir,
+                    reference_audio=args.reference_audio,
+                    reference_text_file=args.reference_text_file,
+                    force=args.force,
+                    dry_run=args.dry_run,
+                )
+            )
 
     summary = {
         "input": str(args.input),

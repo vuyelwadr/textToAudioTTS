@@ -129,6 +129,17 @@ scripts/mahti/submit_model.sh kyutai-tts --mode smoke
 ## Running A Full Job
 
 Use `gpusmall` for actual generation runs.
+For the Half of a Yellow Sun audiobook, the fastest path is to allocate two A100s and set `PARALLEL_MODELS=1` so Qwen3 and VibeVoice render at the same time.
+Example:
+
+```bash
+PARALLEL_MODELS=1 FORCE=0 sbatch \
+  --account project_2010549 \
+  --partition gpusmall \
+  --gres gpu:a100:2,nvme:900 \
+  --cpus-per-task 32 \
+  scripts/mahti/run_half_of_a_yellow_sun.sh
+```
 
 Examples:
 

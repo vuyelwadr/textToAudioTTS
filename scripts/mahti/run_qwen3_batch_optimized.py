@@ -112,7 +112,7 @@ def process_chunk_batch(
         )
 
     print("Creating reusable voice clone prompt...")
-    voice_clone_prompt = model.create_voice_clone_prompt(
+    voice_clone_prompt = model.model.create_voice_clone_prompt(
         ref_audio=reference_audio_path,
         ref_text=resolved_reference_text or "",
         x_vector_only_mode=use_xvec,
