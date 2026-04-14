@@ -23,8 +23,9 @@ cd "$REPO_ROOT"
 source scripts/mahti/bootstrap_faster_qwen3_tts.sh 2>&1 | tail -3
 source venvs/faster-qwen3-tts/bin/activate
 
-INPUT_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-full/chunks"
-OUTPUT_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-full/qwen3_faster_clone/chunks"
+AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-full/half_of_a_yellow_sun"
+INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
+OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/qwen3_faster_clone/chunks"
 
 python scripts/mahti/run_qwen3_batch_optimized.py \
     --input-dir "$INPUT_DIR" \

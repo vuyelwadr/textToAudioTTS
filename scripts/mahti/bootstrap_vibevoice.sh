@@ -78,6 +78,23 @@ _bootstrap() {
 	log "VibeVoice bootstrap completed"
 }
 
+refresh_vibevoice_bootstrap_marker_if_needed() {
+	local env_path="$MAHTI_ENV_ROOT/vibevoice"
+	local marker="$env_path/.bootstrap-complete"
+	local current_python_version existing_python_version
+
+	current_python_version="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")')"
+	if [[ -x "$env_path/bin/python" ]]; then
+		existing_python_version="$("$env_path/bin/python" -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo invalid)"
+		if [[ "$existing_python_version" != "$current_python_version" ]]; then
+			warn "clearing stale VibeVoice bootstrap marker (python $existing_python_version -> $current_python_version)"
+			rm -f "$marker"
+		fi
+	fi
+}
+
+load_pytorch_module 2.9
+refresh_vibevoice_bootstrap_marker_if_needed
 run_bootstrap_once "vibevoice" _bootstrap
 activate_python_venv "vibevoice"
 log "VibeVoice environment ready"

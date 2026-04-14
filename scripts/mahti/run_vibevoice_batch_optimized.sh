@@ -3,12 +3,17 @@
 #SBATCH --output=%j.out
 #SBATCH --error=%j.err
 #SBATCH --time=04:00:00
-#SBATCH --gres=gpu:v100:1
+#SBATCH --gres=gpu:a100:1
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=24G
 set -euo pipefail
 
-REPO_ROOT="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti"
+if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
+    SCRIPT_DIR="${SLURM_SUBMIT_DIR}/scripts/mahti"
+else
+    SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+fi
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 export REPO_ROOT
 MAHTI_WORK_ROOT="$REPO_ROOT"
 MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
@@ -24,8 +29,9 @@ source scripts/mahti/common.sh
 load_pytorch_module 2.9
 source "$MAHTI_ENV_ROOT/vibevoice/bin/activate"
 
-INPUT_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-full/chunks"
-OUTPUT_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-full/vibevoice_realtime/chunks"
+AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-full/half_of_a_yellow_sun"
+INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
+OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/chunks"
 
 python scripts/mahti/run_vibevoice_batch_optimized.py \
     --input-dir "$INPUT_DIR" \
