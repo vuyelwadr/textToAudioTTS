@@ -9,14 +9,18 @@ of the audio.
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
+from difflib import SequenceMatcher
 import json
 import math
+import os
 import random
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -36,6 +40,30 @@ class Block:
     height: int = 0
     start: float = 0.0
     end: float = 0.0
+
+
+@dataclass
+class LineLayout:
+    index: int
+    block_index: int
+    line_index: int
+    text: str
+    source_start: int = 0
+    source_end: int = 0
+    top_y: int = 0
+    height: int = 0
+    width: int = 0
+    word_count: int = 0
+    start: float = 0.0
+    end: float = 0.0
+
+
+@dataclass
+class LayoutBlock:
+    block: Block
+    font: ImageFont.ImageFont
+    spacing: int
+    lines: list[LineLayout]
 
 
 @dataclass
@@ -68,7 +96,18 @@ class ChapterPause:
     chapter_audio_start: float
 
 
+@dataclass
+class TimedWord:
+    text: str
+    normalized: str
+    start: float
+    end: float
+
+
 SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
+CHUNK_TEXT_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.txt$")
+CHUNK_AUDIO_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.wav$")
+ALIGNMENT_TOKEN_PATTERN = re.compile(r"[0-9A-Za-z]+(?:['’][0-9A-Za-z]+)*")
 
 
 def require_binary(name: str) -> str:
@@ -80,6 +119,95 @@ def require_binary(name: str) -> str:
 
 def read_text_file(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
+
+
+def load_chunk_text_entries(chunk_dir: Path) -> list[tuple[int, str]]:
+    chunk_paths: list[tuple[int, Path]] = []
+    for path in chunk_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = CHUNK_TEXT_FILE_PATTERN.match(path.name)
+        if not match:
+            continue
+        chunk_paths.append((int(match.group(1)), path))
+
+    if not chunk_paths:
+        raise RuntimeError(f"No chunk text files were found in {chunk_dir}")
+
+    return [
+        (chunk_index, normalize_text(path.read_text(encoding="utf-8")))
+        for chunk_index, path in sorted(chunk_paths, key=lambda item: item[0])
+    ]
+
+
+def load_chunk_texts_directory(chunk_dir: Path) -> list[str]:
+    return [chunk_text for _, chunk_text in load_chunk_text_entries(chunk_dir)]
+
+
+def load_chunk_text_directory(chunk_dir: Path) -> str:
+    return "".join(load_chunk_texts_directory(chunk_dir))
+
+
+def load_chunk_audio_duration_entries(chunk_dir: Path) -> list[tuple[int, float]]:
+    chunk_paths: list[tuple[int, Path]] = []
+    for path in chunk_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = CHUNK_AUDIO_FILE_PATTERN.match(path.name)
+        if not match:
+            continue
+        chunk_paths.append((int(match.group(1)), path))
+
+    if not chunk_paths:
+        raise RuntimeError(f"No chunk audio files were found in {chunk_dir}")
+
+    return [(chunk_index, probe_audio_duration(path)) for chunk_index, path in sorted(chunk_paths, key=lambda item: item[0])]
+
+
+def load_chunk_audio_path_entries(chunk_dir: Path) -> list[tuple[int, Path]]:
+    chunk_paths: list[tuple[int, Path]] = []
+    for path in chunk_dir.iterdir():
+        if not path.is_file():
+            continue
+        match = CHUNK_AUDIO_FILE_PATTERN.match(path.name)
+        if not match:
+            continue
+        chunk_paths.append((int(match.group(1)), path))
+
+    if not chunk_paths:
+        raise RuntimeError(f"No chunk audio files were found in {chunk_dir}")
+
+    return sorted(chunk_paths, key=lambda item: item[0])
+
+
+def load_chunk_audio_durations(chunk_dir: Path) -> list[float]:
+    return [duration for _, duration in load_chunk_audio_duration_entries(chunk_dir)]
+
+
+def match_chunk_subset(
+    chunk_text_entries: list[tuple[int, str]],
+    chunk_audio_entries: list[tuple[int, float]],
+) -> tuple[list[int], list[str], list[float]]:
+    audio_by_chunk_index = dict(chunk_audio_entries)
+    missing_text_ids = [chunk_index for chunk_index, _ in chunk_audio_entries if chunk_index not in dict(chunk_text_entries)]
+    if missing_text_ids:
+        missing_text_label = ", ".join(str(chunk_index) for chunk_index in missing_text_ids[:10])
+        raise RuntimeError(f"Missing chunk text files for audio chunk ids: {missing_text_label}")
+
+    matched: list[tuple[int, str, float]] = []
+    for chunk_index, chunk_text in chunk_text_entries:
+        duration = audio_by_chunk_index.get(chunk_index)
+        if duration is None:
+            continue
+        matched.append((chunk_index, chunk_text, duration))
+
+    if not matched:
+        raise RuntimeError("No overlapping chunk ids were found between --chunk-text-dir and --chunk-audio-dir")
+
+    ordered_chunk_indices = [chunk_index for chunk_index, _, _ in matched]
+    chunk_texts = [chunk_text for _, chunk_text, _ in matched]
+    chunk_durations = [duration for _, _, duration in matched]
+    return ordered_chunk_indices, chunk_texts, chunk_durations
 
 
 def normalize_text(text: str) -> str:
@@ -94,6 +222,223 @@ def normalize_text(text: str) -> str:
         normalized_blocks.append(normalized_block.strip())
 
     return "\n\n".join(normalized_blocks)
+
+
+def normalize_alignment_token(token: str) -> str:
+    normalized = unicodedata.normalize("NFKD", token.replace("’", "'").replace("`", "'"))
+    stripped = "".join(character for character in normalized if not unicodedata.combining(character))
+    stripped = re.sub(r"[^0-9A-Za-z']+", "", stripped).strip("'").lower()
+    return stripped
+
+
+def tokenize_alignment_text(text: str) -> list[str]:
+    tokens = [normalize_alignment_token(match.group(0)) for match in ALIGNMENT_TOKEN_PATTERN.finditer(text)]
+    return [token for token in tokens if token]
+
+
+def build_line_token_ranges(line_layouts: list[LineLayout]) -> tuple[list[str], list[tuple[int, int]]]:
+    tokens: list[str] = []
+    ranges: list[tuple[int, int]] = []
+    for line in line_layouts:
+        start_index = len(tokens)
+        tokens.extend(tokenize_alignment_text(line.text))
+        ranges.append((start_index, len(tokens)))
+    return tokens, ranges
+
+
+def resolve_asr_device(preferred: str) -> str:
+    if preferred != "auto":
+        return preferred
+    visible_devices = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if visible_devices and visible_devices not in {"-1", "none", "None"}:
+        return "cuda"
+    return "cpu"
+
+
+def build_asr_cache_path(audio_path: Path, model_name: str, cache_dir: Path | None) -> Path:
+    safe_model = re.sub(r"[^0-9A-Za-z._-]+", "_", model_name)
+    cache_name = f"{audio_path.stem}.active_line_asr.{safe_model}.json"
+    if cache_dir is not None:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        return cache_dir / cache_name
+    return audio_path.with_name(cache_name)
+
+
+def transcribe_audio_words(
+    audio_path: Path,
+    *,
+    model_name: str,
+    device: str,
+    cache_dir: Path | None = None,
+) -> list[TimedWord]:
+    cache_path = build_asr_cache_path(audio_path, model_name, cache_dir)
+    audio_stat = audio_path.stat()
+    if cache_path.exists():
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if (
+            cached.get("audio_size") == audio_stat.st_size
+            and cached.get("audio_mtime_ns") == audio_stat.st_mtime_ns
+            and cached.get("model_name") == model_name
+        ):
+            words = cached.get("words", [])
+            if words:
+                return [TimedWord(**item) for item in words]
+
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError("faster-whisper is required for audio-aligned active-line timing") from exc
+
+    compute_type = "float16" if device == "cuda" else "int8"
+    model = WhisperModel(model_name, device=device, compute_type=compute_type)
+    segments, _ = model.transcribe(
+        str(audio_path),
+        beam_size=5,
+        word_timestamps=True,
+        condition_on_previous_text=False,
+        vad_filter=True,
+    )
+
+    timed_words: list[TimedWord] = []
+    for segment in segments:
+        for word in getattr(segment, "words", None) or []:
+            if word.start is None or word.end is None:
+                continue
+            normalized = normalize_alignment_token(word.word)
+            if not normalized:
+                continue
+            timed_words.append(
+                TimedWord(
+                    text=word.word.strip(),
+                    normalized=normalized,
+                    start=float(word.start),
+                    end=float(word.end),
+                )
+            )
+
+    if not timed_words:
+        raise RuntimeError(f"no timed words were produced for {audio_path}")
+
+    cache_payload = {
+        "audio_size": audio_stat.st_size,
+        "audio_mtime_ns": audio_stat.st_mtime_ns,
+        "model_name": model_name,
+        "words": [asdict(word) for word in timed_words],
+    }
+    cache_path.write_text(json.dumps(cache_payload, indent=2), encoding="utf-8")
+    return timed_words
+
+
+def fill_missing_word_timings(
+    word_starts: list[float | None],
+    word_ends: list[float | None],
+    expected_tokens: list[str],
+    duration: float,
+) -> tuple[list[float], list[float]]:
+    known_indices = [index for index, value in enumerate(word_starts) if value is not None and word_ends[index] is not None]
+    if not known_indices:
+        raise RuntimeError("no aligned words were available to estimate line timing")
+
+    resolved_starts = list(word_starts)
+    resolved_ends = list(word_ends)
+
+    def distribute(indexes: list[int], start_time: float, end_time: float) -> None:
+        if not indexes:
+            return
+        if end_time <= start_time:
+            average_duration = max(0.06, duration / max(1, len(expected_tokens)))
+            end_time = start_time + average_duration * len(indexes)
+        weights = [max(1, len(expected_tokens[index])) for index in indexes]
+        total_weight = sum(weights)
+        cursor = start_time
+        span = max(0.01 * len(indexes), end_time - start_time)
+        for offset, index in enumerate(indexes):
+            if offset == len(indexes) - 1:
+                resolved_starts[index] = cursor
+                resolved_ends[index] = end_time
+                continue
+            slice_duration = span * (weights[offset] / total_weight) if total_weight else span / len(indexes)
+            resolved_starts[index] = cursor
+            resolved_ends[index] = min(end_time, cursor + slice_duration)
+            cursor = resolved_ends[index]
+
+    first_known = known_indices[0]
+    distribute(list(range(0, first_known)), 0.0, float(resolved_starts[first_known]))
+
+    for previous_index, next_index in zip(known_indices, known_indices[1:]):
+        gap_indexes = list(range(previous_index + 1, next_index))
+        distribute(gap_indexes, float(resolved_ends[previous_index]), float(resolved_starts[next_index]))
+
+    last_known = known_indices[-1]
+    distribute(list(range(last_known + 1, len(expected_tokens))), float(resolved_ends[last_known]), duration)
+
+    return [float(value or 0.0) for value in resolved_starts], [float(value or 0.0) for value in resolved_ends]
+
+
+def align_expected_tokens_to_timed_words(
+    expected_tokens: list[str],
+    timed_words: list[TimedWord],
+    duration: float,
+) -> tuple[list[float], list[float], float]:
+    actual_tokens = [word.normalized for word in timed_words]
+    matcher = SequenceMatcher(a=expected_tokens, b=actual_tokens, autojunk=False)
+    word_starts: list[float | None] = [None] * len(expected_tokens)
+    word_ends: list[float | None] = [None] * len(expected_tokens)
+    match_count = 0
+
+    for block in matcher.get_matching_blocks():
+        for offset in range(block.size):
+            expected_index = block.a + offset
+            actual_index = block.b + offset
+            word_starts[expected_index] = timed_words[actual_index].start
+            word_ends[expected_index] = timed_words[actual_index].end
+            match_count += 1
+
+    match_ratio = match_count / max(1, len(expected_tokens))
+    starts, ends = fill_missing_word_timings(word_starts, word_ends, expected_tokens, duration)
+    return starts, ends, match_ratio
+
+
+def assign_line_timing_from_audio_asr(
+    line_layouts: list[LineLayout],
+    audio_path: Path,
+    *,
+    duration: float,
+    model_name: str,
+    device: str,
+    cache_dir: Path | None = None,
+    time_offset: float = 0.0,
+) -> tuple[list[LineLayout], float]:
+    if not line_layouts:
+        return [], 0.0
+
+    expected_tokens, line_ranges = build_line_token_ranges(line_layouts)
+    if not expected_tokens:
+        return line_layouts, 0.0
+
+    timed_words = transcribe_audio_words(audio_path, model_name=model_name, device=device, cache_dir=cache_dir)
+    word_starts, word_ends, match_ratio = align_expected_tokens_to_timed_words(expected_tokens, timed_words, duration)
+    if match_ratio < 0.35:
+        raise RuntimeError(f"ASR alignment only matched {match_ratio:.1%} of expected words")
+
+    resolved_lines: list[LineLayout] = []
+    previous_end = time_offset
+    for line, (start_index, end_index) in zip(line_layouts, line_ranges):
+        if end_index <= start_index:
+            line.start = previous_end
+            line.end = previous_end
+        else:
+            line_start = time_offset + word_starts[start_index]
+            line_end = time_offset + word_ends[end_index - 1]
+            line.start = max(previous_end, line_start)
+            line.end = max(line.start + 0.01, line_end)
+            previous_end = line.end
+        resolved_lines.append(line)
+
+    if resolved_lines:
+        resolved_lines[-1].end = max(resolved_lines[-1].end, time_offset + duration)
+
+    return resolved_lines, match_ratio
 
 
 def is_heading_block(text: str) -> bool:
@@ -518,6 +863,239 @@ def assign_block_timing(blocks: list[Block], total_duration: float) -> None:
         blocks[-1].end = total_duration
 
 
+def assign_line_timing(layout_blocks: list[LayoutBlock]) -> list[LineLayout]:
+    line_layouts: list[LineLayout] = []
+
+    for layout_block in layout_blocks:
+        block = layout_block.block
+        if not layout_block.lines:
+            continue
+
+        weights = [max(1, line.word_count) for line in layout_block.lines]
+        total_weight = sum(weights)
+        block_duration = max(0.01, block.end - block.start)
+        cursor = block.start
+
+        for line_index, (line, weight) in enumerate(zip(layout_block.lines, weights)):
+            if line_index == len(layout_block.lines) - 1:
+                line.start = cursor
+                line.end = block.end
+            else:
+                duration = block_duration * (weight / total_weight) if total_weight else block_duration / len(layout_block.lines)
+                line.start = cursor
+                line.end = min(block.end, cursor + duration)
+                cursor = line.end
+
+            line_layouts.append(line)
+
+    return line_layouts
+
+
+def assign_line_source_spans(
+    line_layouts: list[LineLayout],
+    block_spans: list[tuple[int, int, Block]],
+) -> list[LineLayout]:
+    if not line_layouts:
+        return []
+
+    block_span_map = {block.index: (start_offset, end_offset, block) for start_offset, end_offset, block in block_spans}
+    lines_by_block: dict[int, list[LineLayout]] = {}
+    for line in line_layouts:
+        lines_by_block.setdefault(line.block_index, []).append(line)
+
+    for block_index, block_lines in lines_by_block.items():
+        span_info = block_span_map.get(block_index)
+        if span_info is None:
+            raise RuntimeError(f"Missing source span for block {block_index}")
+        block_start_offset, _, block = span_info
+        ordered_lines = sorted(block_lines, key=lambda item: item.line_index)
+        searchable_chars: list[str] = []
+        searchable_offsets: list[int] = []
+        previous_was_space = True
+
+        for local_offset, char in enumerate(block.source_text):
+            if char == "#":
+                continue
+            if char.isspace():
+                if previous_was_space:
+                    continue
+                searchable_chars.append(" ")
+                searchable_offsets.append(local_offset)
+                previous_was_space = True
+                continue
+            searchable_chars.append(char)
+            searchable_offsets.append(local_offset)
+            previous_was_space = False
+
+        while searchable_chars and searchable_chars[0] == " ":
+            searchable_chars.pop(0)
+            searchable_offsets.pop(0)
+        while searchable_chars and searchable_chars[-1] == " ":
+            searchable_chars.pop()
+            searchable_offsets.pop()
+
+        searchable_text = "".join(searchable_chars)
+        if not searchable_text:
+            continue
+
+        search_start = 0
+        local_line_starts: list[int] = []
+        local_line_ends: list[int] = []
+
+        for line in ordered_lines:
+            local_start = searchable_text.find(line.text, search_start)
+            if local_start < 0:
+                local_start = searchable_text.find(line.text)
+            if local_start < 0:
+                raise RuntimeError(f"Could not map rendered line back to source text: {line.text!r}")
+            local_line_starts.append(local_start)
+            local_line_ends.append(local_start + len(line.text))
+            search_start = local_start + len(line.text)
+
+        for line_index, line in enumerate(ordered_lines):
+            next_local_start = (
+                searchable_offsets[local_line_starts[line_index + 1]]
+                if line_index + 1 < len(local_line_starts)
+                else searchable_offsets[-1] + 1
+            )
+            source_start = searchable_offsets[local_line_starts[line_index]]
+            source_end = searchable_offsets[local_line_ends[line_index] - 1] + 1
+            line.source_start = block_start_offset + source_start
+            line.source_end = block_start_offset + max(source_end, next_local_start)
+
+    return sorted(line_layouts, key=lambda item: (item.source_start, item.line_index, item.index))
+
+
+def map_source_offset_to_time(
+    offset: int,
+    chunk_spans: list[tuple[int, int]],
+    chunk_timings: list[ChunkTiming],
+    *,
+    bias: str,
+) -> float:
+    if not chunk_spans or not chunk_timings:
+        return 0.0
+
+    if bias not in {"start", "end"}:
+        raise ValueError(f"Unsupported offset bias: {bias}")
+
+    for chunk_index, ((start_offset, end_offset), chunk_timing) in enumerate(zip(chunk_spans, chunk_timings)):
+        span_length = max(1, end_offset - start_offset)
+
+        if bias == "start":
+            if offset < start_offset:
+                return chunk_timing.start_time
+            if start_offset <= offset < end_offset or (chunk_index == len(chunk_spans) - 1 and offset == end_offset):
+                ratio = max(0.0, min(1.0, (offset - start_offset) / span_length))
+                return chunk_timing.start_time + ((chunk_timing.end_time - chunk_timing.start_time) * ratio)
+            continue
+
+        if offset <= start_offset:
+            if chunk_index == 0:
+                return chunk_timing.start_time
+            return chunk_timings[chunk_index - 1].end_time
+        if offset <= end_offset:
+            ratio = max(0.0, min(1.0, (offset - start_offset) / span_length))
+            return chunk_timing.start_time + ((chunk_timing.end_time - chunk_timing.start_time) * ratio)
+
+    return chunk_timings[-1].end_time
+
+
+def assign_line_timing_from_chunks(
+    line_layouts: list[LineLayout],
+    block_spans: list[tuple[int, int, Block]],
+    chunk_spans: list[tuple[int, int]],
+    chunk_timings: list[ChunkTiming],
+) -> list[LineLayout]:
+    if not line_layouts:
+        return []
+
+    if len(chunk_spans) != len(chunk_timings):
+        raise RuntimeError("Chunk spans and chunk timings must have matching lengths")
+
+    ordered_lines = assign_line_source_spans(line_layouts, block_spans)
+    for line in ordered_lines:
+        line.start = map_source_offset_to_time(line.source_start, chunk_spans, chunk_timings, bias="start")
+        line.end = map_source_offset_to_time(line.source_end, chunk_spans, chunk_timings, bias="end")
+        if line.end < line.start:
+            line.end = line.start
+
+    return ordered_lines
+
+
+def assign_line_timing_from_chunk_asr(
+    line_layouts: list[LineLayout],
+    block_spans: list[tuple[int, int, Block]],
+    chunk_spans: list[tuple[int, int]],
+    chunk_timings: list[ChunkTiming],
+    chunk_audio_paths: dict[int, Path],
+    *,
+    model_name: str,
+    device: str,
+    cache_dir: Path | None = None,
+) -> tuple[list[LineLayout], float]:
+    if not line_layouts:
+        return [], 0.0
+
+    ordered_lines = assign_line_source_spans(line_layouts, block_spans)
+    lines_by_chunk: dict[int, list[LineLayout]] = {chunk_timing.chunk_index: [] for chunk_timing in chunk_timings}
+    chunk_end_offsets = [end_offset for _, end_offset in chunk_spans]
+
+    for line in ordered_lines:
+        chunk_index = bisect_right(chunk_end_offsets, line.source_start)
+        if chunk_index >= len(chunk_timings):
+            chunk_index = len(chunk_timings) - 1
+        lines_by_chunk[chunk_timings[chunk_index].chunk_index].append(line)
+
+    resolved_lines: list[LineLayout] = []
+    weighted_match_total = 0.0
+    expected_word_total = 0
+
+    for chunk_timing in chunk_timings:
+        chunk_lines = lines_by_chunk.get(chunk_timing.chunk_index, [])
+        if not chunk_lines:
+            continue
+        chunk_audio_path = chunk_audio_paths.get(chunk_timing.chunk_index)
+        if chunk_audio_path is None:
+            raise RuntimeError(f"Missing audio file for chunk {chunk_timing.chunk_index}")
+        chunk_duration = max(0.01, chunk_timing.end_time - chunk_timing.start_time)
+        aligned_lines, match_ratio = assign_line_timing_from_audio_asr(
+            chunk_lines,
+            chunk_audio_path,
+            duration=chunk_duration,
+            model_name=model_name,
+            device=device,
+            cache_dir=cache_dir,
+            time_offset=chunk_timing.start_time,
+        )
+        weighted_match_total += match_ratio * sum(max(1, line.word_count) for line in chunk_lines)
+        expected_word_total += sum(max(1, line.word_count) for line in chunk_lines)
+        resolved_lines.extend(aligned_lines)
+
+    resolved_lines.sort(key=lambda item: (item.start, item.index))
+    overall_match_ratio = weighted_match_total / max(1, expected_word_total)
+    return resolved_lines, overall_match_ratio
+
+
+def interpolate_anchors(anchors: list[tuple[float, float]], time_value: float) -> float:
+    if not anchors:
+        return 0.0
+
+    if time_value <= anchors[0][0]:
+        return anchors[0][1]
+
+    for index in range(len(anchors) - 1):
+        start_time, start_y = anchors[index]
+        end_time, end_y = anchors[index + 1]
+        if time_value <= end_time:
+            if end_time <= start_time:
+                return end_y
+            ratio = max(0.0, min(1.0, (time_value - start_time) / (end_time - start_time)))
+            return start_y + ((end_y - start_y) * ratio)
+
+    return anchors[-1][1]
+
+
 def clamp_color(value: int) -> int:
     return max(0, min(255, value))
 
@@ -602,15 +1180,25 @@ def wrap_text(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, text: str, m
     return "\n".join(lines)
 
 
-def layout_document(blocks: list[Block], width: int, viewport_height: int, font_name: str, paragraph_size: int, heading_size: int) -> tuple[int, list[dict[str, object]]]:
+def layout_document(
+    source_text: str,
+    blocks: list[Block],
+    width: int,
+    viewport_height: int,
+    font_name: str,
+    paragraph_size: int,
+    heading_size: int,
+) -> tuple[int, list[LayoutBlock], list[LineLayout]]:
     dummy_image = Image.new("RGBA", (width, max(viewport_height, 2000)), (255, 255, 255, 0))
     draw = ImageDraw.Draw(dummy_image)
     heading_font = resolve_font(font_name, heading_size)
     paragraph_font = resolve_font(font_name, paragraph_size)
 
-    layouts: list[dict[str, object]] = []
+    layouts: list[LayoutBlock] = []
+    line_layouts: list[LineLayout] = []
     text_width = width - 320
     cursor_y = 140
+    line_index = 0
 
     for block in blocks:
         if block.kind == "heading":
@@ -622,39 +1210,52 @@ def layout_document(blocks: list[Block], width: int, viewport_height: int, font_
             spacing = 14
 
         wrapped = wrap_text(draw, font, block.text, text_width)
-        bbox = draw.multiline_textbbox((0, 0), wrapped, font=font, spacing=spacing)
-        block_height = bbox[3] - bbox[1]
+        wrapped_lines = wrapped.splitlines() if wrapped else [block.text]
+        block_lines: list[LineLayout] = []
+        line_cursor_y = cursor_y
+
+        for wrapped_line_index, line_text in enumerate(wrapped_lines):
+            bbox = draw.textbbox((0, 0), line_text, font=font)
+            line_width = bbox[2] - bbox[0]
+            line_height = bbox[3] - bbox[1]
+
+            line_layout = LineLayout(
+                index=line_index,
+                block_index=block.index,
+                line_index=wrapped_line_index,
+                text=line_text,
+                top_y=line_cursor_y,
+                height=line_height,
+                width=line_width,
+                word_count=max(1, len(re.findall(r"\S+", line_text))),
+            )
+            block_lines.append(line_layout)
+            line_layouts.append(line_layout)
+            line_index += 1
+
+            line_cursor_y += line_height
+            if wrapped_line_index < len(wrapped_lines) - 1:
+                line_cursor_y += spacing
 
         block.top_y = cursor_y
-        block.height = block_height
+        block.height = max(0, line_cursor_y - cursor_y)
 
-        layouts.append(
-            {
-                "block": block,
-                "font": font,
-                "spacing": spacing,
-                "wrapped": wrapped,
-            }
-        )
+        layouts.append(LayoutBlock(block=block, font=font, spacing=spacing, lines=block_lines))
 
-        cursor_y += block_height
-        cursor_y += 70 if block.kind == "heading" else 48
+        cursor_y = line_cursor_y + (70 if block.kind == "heading" else 48)
 
     total_height = max(viewport_height + 1, cursor_y + 180)
-    return total_height, layouts
+    return total_height, layouts, line_layouts
 
 
-def render_document_image(path: Path, blocks: list[Block], width: int, viewport_height: int, font_name: str, paragraph_size: int, heading_size: int, seed: int) -> int:
-    total_height, layouts = layout_document(blocks, width, viewport_height, font_name, paragraph_size, heading_size)
+def render_document_image(path: Path, layout_blocks: list[LayoutBlock], width: int, total_height: int, seed: int) -> int:
     image = build_paper_background_image(width, total_height, seed)
     draw = ImageDraw.Draw(image)
     left_margin = 160
 
-    for item in layouts:
-        block: Block = item["block"]
-        font = item["font"]
-        spacing = item["spacing"]
-        wrapped = item["wrapped"]
+    for item in layout_blocks:
+        block = item.block
+        font = item.font
 
         if block.kind == "heading":
             line_y = block.top_y - 18
@@ -663,7 +1264,8 @@ def render_document_image(path: Path, blocks: list[Block], width: int, viewport_
         else:
             fill = (43, 31, 22, 255)
 
-        draw.multiline_text((left_margin, block.top_y), wrapped, font=font, fill=fill, spacing=spacing)
+        for line in item.lines:
+            draw.text((left_margin, line.top_y), line.text, font=font, fill=fill)
 
     image.convert("RGB").save(path, format="PNG")
     return total_height
@@ -686,6 +1288,30 @@ def build_scroll_anchors(
     collapsed: list[tuple[float, float]] = []
     for time_value, y_value in anchors:
         if collapsed and abs(collapsed[-1][0] - time_value) < 0.01:
+            collapsed[-1] = (time_value, y_value)
+        else:
+            collapsed.append((time_value, y_value))
+    return collapsed
+
+
+def build_line_scroll_anchors(
+    line_layouts: list[LineLayout], viewport_height: int, focus_line_ratio: float, document_height: int
+) -> list[tuple[float, float]]:
+    max_scroll = max(0.0, float(document_height - viewport_height))
+    anchors: list[tuple[float, float]] = [(0.0, 0.0)]
+
+    for line in line_layouts:
+        target = min(max(float(line.top_y - int(viewport_height * focus_line_ratio)), 0.0), max_scroll)
+        anchors.append((line.start, target))
+        anchors.append((line.end, target))
+
+    anchors.append((line_layouts[-1].end if line_layouts else 0.0, max_scroll))
+
+    collapsed: list[tuple[float, float]] = []
+    for time_value, y_value in anchors:
+        if collapsed and abs(collapsed[-1][0] - time_value) < 0.01:
+            collapsed[-1] = (time_value, y_value)
+        elif collapsed and abs(collapsed[-1][1] - y_value) < 0.5 and abs(collapsed[-1][0] - time_value) < 0.15:
             collapsed[-1] = (time_value, y_value)
         else:
             collapsed.append((time_value, y_value))
@@ -742,10 +1368,128 @@ def render_video(document_path: Path, audio_path: Path, output_path: Path, width
     subprocess.run(command, check=True)
 
 
+def render_video_with_active_line(
+    document_path: Path,
+    audio_path: Path,
+    output_path: Path,
+    width: int,
+    height: int,
+    duration: float,
+    fps: int,
+    anchors: list[tuple[float, float]],
+    line_layouts: list[LineLayout],
+) -> None:
+    ffmpeg = require_binary("ffmpeg")
+    document_image = Image.open(document_path).convert("RGBA")
+    line_starts = [line.start for line in line_layouts]
+    line_color = (176, 68, 58, 150)
+    underline_thickness = max(4, int(round(height * 0.008)))
+    left_margin = 160
+    max_scroll = max(0, document_image.height - height)
+    frame_count = max(1, int(math.floor(duration * fps)) + 1)
+    process: subprocess.Popen[bytes] | None = None
+
+    command = [
+        ffmpeg,
+        "-y",
+        "-f",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        f"{width}x{height}",
+        "-r",
+        str(fps),
+        "-i",
+        "-",
+        "-i",
+        str(audio_path),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "slow",
+        "-crf",
+        "28",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-movflags",
+        "+faststart",
+        "-t",
+        f"{duration:.3f}",
+        str(output_path),
+    ]
+
+    try:
+        process = subprocess.Popen(command, stdin=subprocess.PIPE)
+        assert process.stdin is not None
+
+        for frame_index in range(frame_count):
+            time_value = min(duration, frame_index / float(fps))
+            scroll_y = int(round(interpolate_anchors(anchors, time_value)))
+            scroll_y = max(0, min(max_scroll, scroll_y))
+
+            frame = document_image.crop((0, scroll_y, width, scroll_y + height)).convert("RGBA")
+
+            if line_layouts:
+                line_index = bisect_right(line_starts, time_value) - 1
+                if 0 <= line_index < len(line_layouts):
+                    active_line = line_layouts[line_index]
+                    if active_line.start <= time_value < active_line.end or (
+                        frame_index == frame_count - 1 and math.isclose(time_value, active_line.end, abs_tol=1e-6)
+                    ):
+                        line_duration = max(0.01, active_line.end - active_line.start)
+                        progress = max(0.0, min(1.0, (time_value - active_line.start) / line_duration))
+
+                        underline_width = max(2, int(round(active_line.width * progress)))
+                        underline_y = int(round(active_line.top_y - scroll_y + active_line.height + 8))
+                        if -underline_thickness < underline_y < height:
+                            draw = ImageDraw.Draw(frame, "RGBA")
+                            draw.rounded_rectangle(
+                                (
+                                    left_margin,
+                                    underline_y,
+                                    left_margin + underline_width,
+                                    underline_y + underline_thickness,
+                                ),
+                                radius=max(1, underline_thickness // 2),
+                                fill=line_color,
+                            )
+
+            assert process.stdin is not None
+            process.stdin.write(frame.tobytes())
+
+        if process.stdin is not None:
+            process.stdin.close()
+        returncode = process.wait()
+        if returncode != 0:
+            raise subprocess.CalledProcessError(returncode, command)
+    finally:
+        document_image.close()
+        if process is not None:
+            if process.stdin is not None and not process.stdin.closed:
+                process.stdin.close()
+            if process.poll() is None:
+                process.wait()
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Render an autoscrolling reading video from audio and text")
     parser.add_argument("--audio", required=True, type=Path, help="Rendered audio file")
-    parser.add_argument("--text", required=True, type=Path, help="Source text file")
+    parser.add_argument("--text", type=Path, help="Source text file")
+    parser.add_argument(
+        "--chunk-text-dir",
+        type=Path,
+        help="Directory containing chunk_*.txt files to concatenate into the source text",
+    )
+    parser.add_argument(
+        "--chunk-audio-dir",
+        type=Path,
+        help="Directory containing chunk_*.wav files that match --chunk-text-dir and provide exact chunk timing",
+    )
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
     parser.add_argument("--width", type=int, default=1280, help="Viewport width")
     parser.add_argument("--height", type=int, default=720, help="Viewport height")
@@ -794,6 +1538,33 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Optional path for the silence-padded chapter audio assembled from existing Kokoro segments",
     )
+    parser.add_argument(
+        "--show-active-line",
+        action="store_true",
+        help="Draw a muted red progress underline beneath the current reading line",
+    )
+    parser.add_argument(
+        "--active-line-timing",
+        choices=("auto", "chunk", "asr"),
+        default="auto",
+        help="How to time the active-line underline: chunk mapping, ASR alignment, or auto fallback",
+    )
+    parser.add_argument(
+        "--active-line-asr-model",
+        default="small.en",
+        help="faster-whisper model used when active-line timing runs in ASR mode",
+    )
+    parser.add_argument(
+        "--active-line-asr-device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Device used for faster-whisper active-line alignment",
+    )
+    parser.add_argument(
+        "--active-line-asr-cache-dir",
+        type=Path,
+        help="Optional directory for cached faster-whisper word timings",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate assets")
     return parser.parse_args()
 
@@ -804,17 +1575,53 @@ def main() -> int:
     if not args.audio.exists():
         print(f"Audio file not found: {args.audio}", file=sys.stderr)
         return 1
-    if not args.text.exists():
+    if args.text is None and args.chunk_text_dir is None:
+        print("Either --text or --chunk-text-dir must be provided", file=sys.stderr)
+        return 1
+    if args.text is not None and not args.text.exists():
         print(f"Text file not found: {args.text}", file=sys.stderr)
+        return 1
+    if args.chunk_text_dir is not None and not args.chunk_text_dir.exists():
+        print(f"Chunk text directory not found: {args.chunk_text_dir}", file=sys.stderr)
+        return 1
+    if args.chunk_audio_dir is not None and not args.chunk_audio_dir.exists():
+        print(f"Chunk audio directory not found: {args.chunk_audio_dir}", file=sys.stderr)
         return 1
     if args.kokoro_segment_dir and not args.kokoro_segment_dir.exists():
         print(f"Kokoro segment directory not found: {args.kokoro_segment_dir}", file=sys.stderr)
         return 1
-    source_text = read_text_file(args.text)
+
+    chunk_text_entries = load_chunk_text_entries(args.chunk_text_dir) if args.chunk_text_dir is not None else None
+    chunk_audio_entries = (
+        load_chunk_audio_duration_entries(args.chunk_audio_dir) if args.chunk_audio_dir is not None else None
+    )
+    chunk_audio_path_entries = load_chunk_audio_path_entries(args.chunk_audio_dir) if args.chunk_audio_dir is not None else None
+    ordered_chunk_indices: list[int] | None = None
+    chunk_texts: list[str] | None = None
+    chunk_durations: list[float] | None = None
+
+    if chunk_text_entries is not None and chunk_audio_entries is not None:
+        ordered_chunk_indices, chunk_texts, chunk_durations = match_chunk_subset(chunk_text_entries, chunk_audio_entries)
+        source_text = "".join(chunk_texts)
+    elif chunk_text_entries is not None:
+        ordered_chunk_indices = [chunk_index for chunk_index, _ in chunk_text_entries]
+        chunk_texts = [chunk_text for _, chunk_text in chunk_text_entries]
+        source_text = "".join(chunk_texts)
+    else:
+        assert args.text is not None
+        source_text = read_text_file(args.text)
 
     try:
         blocks = parse_blocks(source_text)
+        block_spans = build_block_spans(blocks)
+        chapters = build_chapters(block_spans)
+        chunk_timings: list[ChunkTiming] | None = None
+        chapter_pauses: list[ChapterPause] | None = None
         exact_timing_payload = None
+        render_anchors: list[tuple[float, float]] | None = None
+        active_line_timing_used = "disabled"
+        active_line_match_ratio: float | None = None
+
         if args.kokoro_segment_dir:
             segment_groups = load_kokoro_segment_groups(args.kokoro_segment_dir)
             chunk_texts = load_kokoro_chunk_texts(source_text)
@@ -843,9 +1650,101 @@ def main() -> int:
                 "chapters": chapters,
                 "chapter_pauses": chapter_pauses,
             }
+        elif args.chunk_audio_dir is not None:
+            if chunk_texts is None:
+                raise RuntimeError("--chunk-audio-dir requires --chunk-text-dir")
+            if chunk_durations is None or ordered_chunk_indices is None:
+                raise RuntimeError("Matched chunk timings were not prepared for --chunk-audio-dir")
+            if len(chunk_texts) != len(chunk_durations):
+                raise RuntimeError(
+                    f"Chunk text count ({len(chunk_texts)}) does not match chunk audio count ({len(chunk_durations)})"
+                )
+            chunk_spans = locate_chunk_spans(normalize_text(source_text), chunk_texts)
+            chunk_timings, chapter_pauses, duration = build_chunk_timeline(
+                ordered_chunk_indices,
+                chunk_spans,
+                chunk_durations,
+                chapters,
+                0.0,
+                0.0,
+                0.0,
+            )
+            exact_timing_payload = {
+                "chunk_spans": chunk_spans,
+                "chunk_timings": chunk_timings,
+                "chapters": chapters,
+                "chapter_pauses": [],
+            }
         else:
             duration = probe_audio_duration(args.audio)
             assign_block_timing(blocks, duration)
+
+        document_height, layout_blocks, line_layouts = layout_document(
+            source_text,
+            blocks,
+            width=args.width,
+            viewport_height=args.height,
+            font_name=args.font,
+            paragraph_size=args.paragraph_size,
+            heading_size=args.heading_size,
+        )
+        chunk_spans_for_lines = exact_timing_payload["chunk_spans"] if exact_timing_payload else None
+        if args.show_active_line:
+            active_line_timing_used = args.active_line_timing
+            active_line_warning: str | None = None
+
+            if args.active_line_timing in {"auto", "asr"} and chunk_timings is not None and chunk_spans_for_lines is not None:
+                if ordered_chunk_indices is None or chunk_audio_path_entries is None:
+                    raise RuntimeError("Chunk ASR timing requires matched chunk indices and chunk audio paths")
+                chunk_audio_path_map = dict(chunk_audio_path_entries)
+                matched_chunk_audio_paths = {
+                    chunk_index: chunk_audio_path_map[chunk_index]
+                    for chunk_index in ordered_chunk_indices
+                    if chunk_index in chunk_audio_path_map
+                }
+                try:
+                    asr_device = resolve_asr_device(args.active_line_asr_device)
+                    line_layouts, active_line_match_ratio = assign_line_timing_from_chunk_asr(
+                        line_layouts,
+                        block_spans,
+                        chunk_spans_for_lines,
+                        chunk_timings,
+                        matched_chunk_audio_paths,
+                        model_name=args.active_line_asr_model,
+                        device=asr_device,
+                        cache_dir=args.active_line_asr_cache_dir,
+                    )
+                    active_line_timing_used = f"asr:{args.active_line_asr_model}"
+                except Exception as exc:
+                    if args.active_line_timing == "asr":
+                        raise RuntimeError(f"ASR active-line timing failed: {exc}") from exc
+                    active_line_warning = f"ASR active-line timing unavailable; falling back to chunk timing ({exc})"
+                    line_layouts = assign_line_timing_from_chunks(line_layouts, block_spans, chunk_spans_for_lines, chunk_timings)
+                    active_line_timing_used = "chunk"
+                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+            elif args.active_line_timing == "asr":
+                asr_device = resolve_asr_device(args.active_line_asr_device)
+                line_layouts, active_line_match_ratio = assign_line_timing_from_audio_asr(
+                    line_layouts,
+                    args.audio,
+                    duration=duration,
+                    model_name=args.active_line_asr_model,
+                    device=asr_device,
+                    cache_dir=args.active_line_asr_cache_dir,
+                )
+                active_line_timing_used = f"asr:{args.active_line_asr_model}"
+                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+            elif chunk_timings is not None and chunk_spans_for_lines is not None:
+                line_layouts = assign_line_timing_from_chunks(line_layouts, block_spans, chunk_spans_for_lines, chunk_timings)
+                active_line_timing_used = "chunk"
+                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+            else:
+                line_layouts = assign_line_timing(layout_blocks)
+                active_line_timing_used = "weighted_blocks"
+                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+
+            if active_line_warning:
+                print(active_line_warning, file=sys.stderr)
     except Exception as exc:
         print(f"Preparation failed: {exc}", file=sys.stderr)
         return 1
@@ -876,17 +1775,16 @@ def main() -> int:
             )
             duration = probe_audio_duration(render_audio_path)
 
-        document_height = render_document_image(
+        render_document_image(
             path=document_path,
-            blocks=blocks,
+            layout_blocks=layout_blocks,
             width=args.width,
-            viewport_height=args.height,
-            font_name=args.font,
-            paragraph_size=args.paragraph_size,
-            heading_size=args.heading_size,
+            total_height=document_height,
             seed=args.seed,
         )
-        if exact_timing_payload:
+        if args.show_active_line and render_anchors is not None:
+            anchors = render_anchors
+        elif exact_timing_payload:
             anchors = build_exact_scroll_anchors(
                 blocks,
                 chunk_spans=exact_timing_payload["chunk_spans"],
@@ -906,16 +1804,23 @@ def main() -> int:
                 duration=duration,
                 focus_line_ratio=args.focus_line_ratio,
             )
-        scroll_expression = build_scroll_expression(anchors, max_scroll=max(0.0, float(document_height - args.height)))
         metadata_path.write_text(
             json.dumps(
                 {
                     "duration": duration,
                     "document_height": document_height,
                     "audio_path": str(render_audio_path),
+                    "source_mode": "chunk_text_dir" if args.chunk_text_dir else "text_file",
+                    "chunk_audio_dir": str(args.chunk_audio_dir) if args.chunk_audio_dir else None,
+                    "selected_chunk_indices": ordered_chunk_indices,
+                    "show_active_line": args.show_active_line,
+                    "active_line_timing": active_line_timing_used if args.show_active_line else "disabled",
+                    "active_line_asr_match_ratio": active_line_match_ratio,
                     "timing_mode": (
                         "kokoro_segments_chapter_paused"
                         if exact_timing_payload and exact_timing_payload["chapter_pauses"]
+                        else "chunk_audio_exact"
+                        if args.chunk_audio_dir and exact_timing_payload
                         else "kokoro_segments"
                         if exact_timing_payload
                         else "weighted_blocks"
@@ -934,7 +1839,21 @@ def main() -> int:
             ),
             encoding="utf-8",
         )
-        render_video(document_path, render_audio_path, args.output, args.width, args.height, duration, args.fps, scroll_expression)
+        if args.show_active_line:
+            render_video_with_active_line(
+                document_path,
+                render_audio_path,
+                args.output,
+                args.width,
+                args.height,
+                duration,
+                args.fps,
+                anchors,
+                line_layouts,
+            )
+        else:
+            scroll_expression = build_scroll_expression(anchors, max_scroll=max(0.0, float(document_height - args.height)))
+            render_video(document_path, render_audio_path, args.output, args.width, args.height, duration, args.fps, scroll_expression)
     except subprocess.CalledProcessError as exc:
         print(f"ffmpeg failed with exit code {exc.returncode}", file=sys.stderr)
         return exc.returncode or 1

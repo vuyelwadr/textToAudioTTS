@@ -106,8 +106,73 @@ It is computed from the chunk files currently present in the output tree divided
 - Synced Qwen render manifest: `outputs/audiobooks-half_of_a_yellow_sun-full/qwen_render_manifest.json`
 - Verification artifacts: `local_verify_chunks/`
 
+## Video generation
+
+The verified local video renderer is `scripts/make_autoscroll_video.py`.
+
+Working verification inputs:
+
+- audio: `local_verify_chunks/qwen3_faster_clone.wav`
+- chunk text dir: `local_verify_chunks/chunk_source/`
+- matching chunk audio dir: `local_verify_chunks/half_of_a_yellow_sun/qwen3_faster_clone/chunks/`
+
+Verified outputs:
+
+- plain autoscroll: `local_verify_chunks/videos/qwen3_faster_clone_autoscroll.mp4`
+- active line: `local_verify_chunks/videos/qwen3_faster_clone_active_line.mp4`
+
+### Plain autoscroll
+
+Use chunk text plus matching chunk audio when you want the scroll timing to follow the real chunk durations:
+
+```bash
+python scripts/make_autoscroll_video.py \
+  --audio local_verify_chunks/qwen3_faster_clone.wav \
+  --chunk-text-dir local_verify_chunks/chunk_source \
+  --chunk-audio-dir local_verify_chunks/half_of_a_yellow_sun/qwen3_faster_clone/chunks \
+  --output local_verify_chunks/videos/qwen3_faster_clone_autoscroll.mp4
+```
+
+### Active line video
+
+Use this when you want the muted red underline that grows left-to-right under only the current line.
+
+For proper sync, do not rely on `--text` alone. Use:
+
+- `--chunk-text-dir` so the renderer knows the exact source text that produced the audio
+- `--chunk-audio-dir` so it can match the real chunk boundaries
+- `--active-line-timing asr` so the underline is aligned from `faster-whisper` word timestamps instead of coarse weighted line timing
+- `--active-line-asr-cache-dir` so reruns reuse the alignment cache
+
+```bash
+python scripts/make_autoscroll_video.py \
+  --audio local_verify_chunks/qwen3_faster_clone.wav \
+  --chunk-text-dir local_verify_chunks/chunk_source \
+  --chunk-audio-dir local_verify_chunks/half_of_a_yellow_sun/qwen3_faster_clone/chunks \
+  --output local_verify_chunks/videos/qwen3_faster_clone_active_line.mp4 \
+  --show-active-line \
+  --active-line-timing asr \
+  --active-line-asr-cache-dir local_verify_chunks/videos/asr_cache
+```
+
+### Notes
+
+- `ffmpeg` must be installed and available on `PATH`.
+- The active-line render uses `faster-whisper`. An easy way to run it without editing the repo environment is:
+
+```bash
+/Users/ruwodda/.local/bin/uv run --python 3.11 \
+  --with faster-whisper \
+  --with pillow \
+  --with numpy \
+  --with soundfile \
+  python scripts/make_autoscroll_video.py ...
+```
+
+- The renderer matches chunk files by chunk id, so the chunk text directory can contain more chunks than the local verification audio directory. Only overlapping chunk ids are used.
+- The red underline is only as accurate as the text/audio pair. If the WAV was generated from different text than the chunk text files, the underline will drift.
+
 ## More detail
 
 - `scripts/mahti/README.md` - CSC cluster bootstrap and model-specific notes
 - `docs/ModelChat.md` - long troubleshooting trail and previous run notes
-

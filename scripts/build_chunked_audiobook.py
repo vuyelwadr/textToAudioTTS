@@ -67,6 +67,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
             "0.88",
             "--top-k",
             "55",
+            "--workers",
+            "auto",
         ),
     ),
     "vibevoice_realtime": ModelSpec(
@@ -77,9 +79,19 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice.py",
         runner_args=("--mode", "realtime", "--speaker-name", "Mike"),
         batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice_batch_optimized.py",
-        batch_runner_args=("--speaker", "Mike", "--cfg-scale", "1.5", "--ddpm-steps", "4"),
+        batch_runner_args=(
+            "--speaker",
+            "Mike",
+            "--cfg-scale",
+            "1.5",
+            "--ddpm-steps",
+            "5",
+            "--workers",
+            "auto",
+        ),
     ),
 }
+MIN_VALID_WAV_BYTES = 1000
 
 
 def parse_args() -> argparse.Namespace:
@@ -257,14 +269,62 @@ def build_batch_runner_args(
 
 def resolve_cuda_visible_devices() -> list[str]:
     raw_value = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
-    if not raw_value or raw_value.lower() == "all":
+    if raw_value and raw_value.lower() != "all":
+        return [
+            device
+            for device in (part.strip() for part in raw_value.split(","))
+            if device and device.lower() not in {"none"}
+        ]
+
+    try:
+        import torch
+    except ImportError:
         return []
 
-    return [
-        device
-        for device in (part.strip() for part in raw_value.split(","))
-        if device and device.lower() not in {"none"}
-    ]
+    if not torch.cuda.is_available():
+        return []
+
+    return [str(index) for index in range(torch.cuda.device_count())]
+
+
+def is_valid_wav(path: Path) -> bool:
+    return path.exists() and path.stat().st_size > MIN_VALID_WAV_BYTES
+
+
+def load_existing_render_result(
+    model_name: str,
+    chunk_files: list[Path],
+    *,
+    model_root: Path,
+    output_dir: Path,
+) -> dict | None:
+    model_dir = model_root / model_name
+    manifest_path = model_dir / "render_manifest.json"
+    final_output = output_dir / f"{model_name}.wav"
+
+    if not manifest_path.exists() or not is_valid_wav(final_output):
+        return None
+
+    try:
+        result = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return None
+
+    if result.get("status") != "ok":
+        return None
+    if int(result.get("chunk_count", -1)) != len(chunk_files):
+        return None
+
+    chunk_outputs = [Path(raw_path) for raw_path in result.get("chunk_outputs", [])]
+    if len(chunk_outputs) != len(chunk_files):
+        return None
+    if not all(is_valid_wav(path) for path in chunk_outputs):
+        return None
+
+    reused_result = dict(result)
+    reused_result["final_output"] = str(final_output)
+    reused_result["chunk_count"] = len(chunk_files)
+    return reused_result
 
 
 def write_model_script(
@@ -332,6 +392,7 @@ def write_model_script(
         [
             ")",
             f"force_flag={1 if force else 0}",
+            f"logs_dir={shlex.quote(str(logs_dir))}",
             f"model_run_log={shlex.quote(str(logs_dir / 'model_run.log'))}",
             "chunk_texts=(",
         ]
@@ -354,7 +415,7 @@ def write_model_script(
                 '  rm -f "${chunk_outputs[@]}"',
                 "fi",
                 'echo "[run] batch: $(basename "$runner_script")"',
-                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" "${runner_args[@]}" >"$model_run_log" 2>&1',
+                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" --log-dir "$logs_dir" "${runner_args[@]}" >"$model_run_log" 2>&1',
                 'for chunk_output in "${chunk_outputs[@]}"; do',
                 '  if [[ ! -s "$chunk_output" ]]; then',
                 '    echo "[error] missing chunk output: $chunk_output"',
@@ -597,10 +658,30 @@ def main() -> int:
         print(f"Chunk render count: {len(chunk_files)}")
     print(f"Chunk output dir: {chunk_root}")
 
-    run_summaries = []
-    if args.parallel_models and len(args.models) > 1:
+    run_summaries_by_model: dict[str, dict] = {}
+    models_to_render: list[str] = []
+    if not args.force and not args.dry_run:
+        for model_name in args.models:
+            existing_result = load_existing_render_result(
+                model_name,
+                chunk_files,
+                model_root=work_dir,
+                output_dir=output_dir,
+            )
+            if existing_result is not None:
+                print(
+                    f"Reusing existing render result for {model_name}: "
+                    f"{existing_result['final_output']}"
+                )
+                run_summaries_by_model[model_name] = existing_result
+            else:
+                models_to_render.append(model_name)
+    else:
+        models_to_render = list(args.models)
+
+    if args.parallel_models and len(models_to_render) > 1:
         cuda_devices = resolve_cuda_visible_devices()
-        if len(cuda_devices) < len(args.models):
+        if len(cuda_devices) < len(models_to_render):
             visible = os.environ.get("CUDA_VISIBLE_DEVICES", "")
             raise RuntimeError(
                 "--parallel-models requires one visible CUDA device per model; "
@@ -608,7 +689,7 @@ def main() -> int:
             )
 
         if args.force:
-            for model_name in args.models:
+            for model_name in models_to_render:
                 model_dir = work_dir / model_name
                 if model_dir.exists():
                     cleanup_work_dir(model_dir)
@@ -629,7 +710,7 @@ def main() -> int:
                     dry_run=args.dry_run,
                     cuda_visible_device=cuda_devices[index],
                 ): model_name
-                for index, model_name in enumerate(args.models)
+                for index, model_name in enumerate(models_to_render)
             }
 
             for future in as_completed(futures):
@@ -643,25 +724,25 @@ def main() -> int:
             details = "; ".join(f"{model}: {exc}" for model, exc in errors)
             raise RuntimeError(f"Parallel model rendering failed: {details}")
 
-        run_summaries = [results_by_model[model_name] for model_name in args.models]
+        run_summaries_by_model.update(results_by_model)
     else:
-        for model_name in args.models:
+        for model_name in models_to_render:
             if args.force:
                 model_dir = work_dir / model_name
                 if model_dir.exists():
                     cleanup_work_dir(model_dir)
-            run_summaries.append(
-                render_model(
-                    model_name,
-                    chunk_files,
-                    model_root=work_dir,
-                    output_dir=output_dir,
-                    reference_audio=args.reference_audio,
-                    reference_text_file=args.reference_text_file,
-                    force=args.force,
-                    dry_run=args.dry_run,
-                )
+            run_summaries_by_model[model_name] = render_model(
+                model_name,
+                chunk_files,
+                model_root=work_dir,
+                output_dir=output_dir,
+                reference_audio=args.reference_audio,
+                reference_text_file=args.reference_text_file,
+                force=args.force,
+                dry_run=args.dry_run,
             )
+
+    run_summaries = [run_summaries_by_model[model_name] for model_name in args.models]
 
     summary = {
         "input": str(args.input),

@@ -74,6 +74,26 @@ def resolve_device(preferred: str | None = None) -> str:
     return "cpu"
 
 
+def resolve_visible_cuda_devices() -> list[str]:
+    raw_value = os.environ.get("CUDA_VISIBLE_DEVICES", "").strip()
+    if raw_value and raw_value.lower() != "all":
+        return [
+            device
+            for device in (part.strip() for part in raw_value.split(","))
+            if device and device.lower() not in {"none"}
+        ]
+
+    try:
+        import torch
+    except ImportError:
+        return []
+
+    if not torch.cuda.is_available():
+        return []
+
+    return [str(index) for index in range(torch.cuda.device_count())]
+
+
 def resolve_cluster_name() -> str:
     for env_name in ("CSC_CLUSTER_NAME", "SLURM_CLUSTER_NAME"):
         value = os.environ.get(env_name)
@@ -125,7 +145,25 @@ def resolve_torch_dtype(preferred: str | None = None) -> Any:
 def resolve_attn_implementation(preferred: str | None = None) -> str:
     if preferred:
         return preferred
-    return "sdpa" if resolve_device() == "cuda" else "eager"
+
+    if resolve_device() != "cuda":
+        return "eager"
+
+    try:
+        import importlib.util
+        import torch
+    except ImportError:
+        return "sdpa"
+
+    try:
+        major, _minor = torch.cuda.get_device_capability()
+    except Exception:
+        return "sdpa"
+
+    if major >= 8 and importlib.util.find_spec("flash_attn") is not None:
+        return "flash_attention_2"
+
+    return "sdpa"
 
 
 def resolve_external_root() -> Path:

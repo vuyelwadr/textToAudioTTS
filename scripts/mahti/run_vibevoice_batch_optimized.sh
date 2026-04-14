@@ -3,9 +3,9 @@
 #SBATCH --output=%j.out
 #SBATCH --error=%j.err
 #SBATCH --time=04:00:00
-#SBATCH --gres=gpu:a100:1
-#SBATCH --cpus-per-task=4
-#SBATCH --mem=24G
+#SBATCH --gres=gpu:a100:2
+#SBATCH --cpus-per-task=16
+#SBATCH --mem=64G
 set -euo pipefail
 
 if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
@@ -24,7 +24,6 @@ export REPO_ROOT MAHTI_WORK_ROOT MAHTI_ENV_ROOT MAHTI_EXTERNAL_ROOT MAHTI_CACHE_
 
 cd "$REPO_ROOT"
 source scripts/mahti/bootstrap_vibevoice.sh 2>&1 | tail -3
-source venvs/vibevoice/bin/activate
 source scripts/mahti/common.sh
 load_pytorch_module 2.9
 source "$MAHTI_ENV_ROOT/vibevoice/bin/activate"
@@ -32,14 +31,18 @@ source "$MAHTI_ENV_ROOT/vibevoice/bin/activate"
 AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-full/half_of_a_yellow_sun"
 INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
 OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/chunks"
+LOG_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/logs"
+VIBEVOICE_WORKERS="${VIBEVOICE_WORKERS:-auto}"
 
 python scripts/mahti/run_vibevoice_batch_optimized.py \
     --input-dir "$INPUT_DIR" \
     --output-dir "$OUTPUT_DIR" \
+    --log-dir "$LOG_DIR" \
     --prefix "chunk_" \
     --speaker "Mike" \
     --cfg-scale 1.5 \
-    --ddpm-steps 4 \
+    --ddpm-steps 5 \
+    --workers "$VIBEVOICE_WORKERS" \
     --resume
 
 echo "=== VIBEVOICE BATCH PROCESSING DONE ==="
