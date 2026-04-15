@@ -182,6 +182,14 @@ def ensure_path(path: Path, label: str) -> None:
         raise FileNotFoundError(f"{label} not found: {path}")
 
 
+def audiobook_output_path(output_dir: Path, audiobook_stem: str, model_name: str) -> Path:
+    return output_dir / f"{audiobook_stem}_{model_name}.wav"
+
+
+def legacy_audiobook_output_path(output_dir: Path, model_name: str) -> Path:
+    return output_dir / f"{model_name}.wav"
+
+
 def chunk_input_text(
     input_path: Path,
     chunk_root: Path,
@@ -295,14 +303,23 @@ def load_existing_render_result(
     model_name: str,
     chunk_files: list[Path],
     *,
+    audiobook_stem: str,
     model_root: Path,
     output_dir: Path,
 ) -> dict | None:
     model_dir = model_root / model_name
     manifest_path = model_dir / "render_manifest.json"
-    final_output = output_dir / f"{model_name}.wav"
+    final_output = audiobook_output_path(output_dir, audiobook_stem, model_name)
+    legacy_output = legacy_audiobook_output_path(output_dir, model_name)
 
-    if not manifest_path.exists() or not is_valid_wav(final_output):
+    existing_output: Path | None = None
+    if is_valid_wav(final_output):
+        existing_output = final_output
+    elif is_valid_wav(legacy_output):
+        legacy_output.replace(final_output)
+        existing_output = final_output
+
+    if not manifest_path.exists() or existing_output is None:
         return None
 
     try:
@@ -322,8 +339,11 @@ def load_existing_render_result(
         return None
 
     reused_result = dict(result)
-    reused_result["final_output"] = str(final_output)
+    reused_result["final_output"] = str(existing_output)
     reused_result["chunk_count"] = len(chunk_files)
+    if result.get("final_output") != reused_result["final_output"]:
+        result["final_output"] = reused_result["final_output"]
+        manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
     return reused_result
 
 
@@ -500,6 +520,7 @@ def render_model(
     model_name: str,
     chunk_files: list[Path],
     *,
+    audiobook_stem: str,
     model_root: Path,
     output_dir: Path,
     reference_audio: Path,
@@ -512,7 +533,8 @@ def render_model(
     model_dir = model_root / model_name
     chunk_audio_dir = model_dir / "chunks"
     logs_dir = model_dir / "logs"
-    final_output = output_dir / f"{model_name}.wav"
+    final_output = audiobook_output_path(output_dir, audiobook_stem, model_name)
+    legacy_output = legacy_audiobook_output_path(output_dir, model_name)
     manifest_path = model_dir / "render_manifest.json"
     model_run_log = logs_dir / "model_run.log"
 
@@ -521,6 +543,8 @@ def render_model(
 
     if force and final_output.exists():
         final_output.unlink()
+    if force and legacy_output.exists():
+        legacy_output.unlink()
     if force and manifest_path.exists():
         manifest_path.unlink()
 
@@ -591,6 +615,8 @@ def render_model(
         raise RuntimeError(f"{spec.label} did not produce all chunk wavs ({missing} missing)")
 
     join_wavs(expected_outputs, final_output)
+    if legacy_output.exists():
+        legacy_output.unlink()
     result["status"] = "ok"
     result["final_output"] = str(final_output)
     manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
@@ -612,8 +638,9 @@ def main() -> int:
     args = parse_args()
     ensure_path(args.input, "Input txt")
 
+    audiobook_stem = args.input.stem
     output_dir = args.output_dir
-    work_dir = args.work_dir / args.input.stem
+    work_dir = args.work_dir / audiobook_stem
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
 
@@ -665,6 +692,7 @@ def main() -> int:
             existing_result = load_existing_render_result(
                 model_name,
                 chunk_files,
+                audiobook_stem=audiobook_stem,
                 model_root=work_dir,
                 output_dir=output_dir,
             )
@@ -702,6 +730,7 @@ def main() -> int:
                     render_model,
                     model_name,
                     chunk_files,
+                    audiobook_stem=audiobook_stem,
                     model_root=work_dir,
                     output_dir=output_dir,
                     reference_audio=args.reference_audio,
@@ -734,6 +763,7 @@ def main() -> int:
             run_summaries_by_model[model_name] = render_model(
                 model_name,
                 chunk_files,
+                audiobook_stem=audiobook_stem,
                 model_root=work_dir,
                 output_dir=output_dir,
                 reference_audio=args.reference_audio,

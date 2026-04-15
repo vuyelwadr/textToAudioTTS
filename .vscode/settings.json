@@ -7,7 +7,6 @@
         "**/*.log": true,
         ".lprof": true,
         "logs": true,
-        "outputs": true,
         "debug_download": true,
         "audio_tests": true,
         "voice_tests": true,

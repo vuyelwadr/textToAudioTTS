@@ -104,6 +104,7 @@ tts_output/
 tts_online_output/
 logs/
 outputs/
+generated/
 audio/
 audio_tests/
 voice_tests/
