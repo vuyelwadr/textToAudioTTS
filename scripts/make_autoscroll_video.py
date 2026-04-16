@@ -111,6 +111,8 @@ CHUNK_TEXT_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.txt$")
 CHUNK_AUDIO_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.wav$")
 ALIGNMENT_TOKEN_PATTERN = re.compile(r"[0-9A-Za-z]+(?:['’][0-9A-Za-z]+)*")
 _WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
+VIDEO_CODEC_CHOICES = ("auto", "libx264", "libx265", "h264_videotoolbox", "hevc_videotoolbox")
+VIDEO_PRESET_CHOICES = ("auto", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
 
 
 def require_binary(name: str) -> str:
@@ -1256,29 +1258,25 @@ def clamp_color(value: int) -> int:
 
 
 def build_paper_background_image(width: int, height: int, seed: int) -> Image.Image:
-    randomizer = random.Random(seed)
-    base_r, base_g, base_b = 216, 171, 118
-    pixels = bytearray(width * height * 3)
-    pixel_index = 0
+    base_rgb = np.array([216, 171, 118], dtype=np.int16)
+    randomizer = np.random.default_rng(seed)
+    rgb = np.empty((height, width, 3), dtype=np.uint8)
+    x_positions = np.arange(width, dtype=np.float32)
+    column_wave = np.rint(2.0 * np.sin(x_positions / 220.0)).astype(np.int16)[None, :]
+    denominator = max(1, height - 1)
+    row_chunk_size = 1024
 
-    for y_pos in range(height):
-        vertical_ratio = y_pos / max(1, height - 1)
-        gradient = int(10 * (0.5 - vertical_ratio))
-        band = int(3 * math.sin(y_pos / 180.0))
-        for x_pos in range(width):
-            column_wave = int(2 * math.sin(x_pos / 220.0))
-            noise = randomizer.randint(-1, 1)
+    for row_start in range(0, height, row_chunk_size):
+        row_end = min(height, row_start + row_chunk_size)
+        y_positions = np.arange(row_start, row_end, dtype=np.float32)[:, None]
+        vertical_ratio = y_positions / float(denominator)
+        gradient = np.rint(10.0 * (0.5 - vertical_ratio)).astype(np.int16)
+        band = np.rint(3.0 * np.sin(y_positions / 180.0)).astype(np.int16)
+        noise = randomizer.integers(-1, 2, size=(row_end - row_start, width), dtype=np.int16)
+        shade = gradient + band + column_wave + noise
+        rgb[row_start:row_end] = np.clip(base_rgb + shade[..., None], 0, 255).astype(np.uint8)
 
-            red = clamp_color(base_r + gradient + band + column_wave + noise)
-            green = clamp_color(base_g + gradient + band + column_wave + noise)
-            blue = clamp_color(base_b + gradient + band + column_wave + noise)
-
-            pixels[pixel_index] = red
-            pixels[pixel_index + 1] = green
-            pixels[pixel_index + 2] = blue
-            pixel_index += 3
-
-    return Image.frombytes("RGB", (width, height), bytes(pixels)).convert("RGBA")
+    return Image.fromarray(rgb, mode="RGB").convert("RGBA")
 
 
 def resolve_font(font_name: str, font_size: int) -> ImageFont.ImageFont:
@@ -1319,20 +1317,51 @@ def wrap_text(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, text: str, m
 
     lines: list[str] = []
     current_words: list[str] = []
+    if hasattr(font, "getlength"):
+        measure = font.getlength
+    else:
+        measure = lambda value: draw.textlength(value, font=font)
+    space_width = float(measure(" "))
+    current_width = 0.0
+
     for word in words:
-        candidate = " ".join(current_words + [word])
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        candidate_width = bbox[2] - bbox[0]
+        word_width = float(measure(word))
+        candidate_width = word_width if not current_words else current_width + space_width + word_width
         if candidate_width <= max_width or not current_words:
             current_words.append(word)
+            current_width = candidate_width
         else:
             lines.append(" ".join(current_words))
             current_words = [word]
+            current_width = word_width
 
     if current_words:
         lines.append(" ".join(current_words))
 
     return "\n".join(lines)
+
+
+def resolve_horizontal_margin(width: int) -> int:
+    return max(52, int(round(width * 0.065)))
+
+
+def resolve_top_margin(viewport_height: int, paragraph_size: int) -> int:
+    return max(int(round(viewport_height * 0.08)), int(round(paragraph_size * 1.8)))
+
+
+def measure_text_width(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, text: str) -> int:
+    if hasattr(font, "getlength"):
+        return int(round(float(font.getlength(text))))
+    return int(round(float(draw.textlength(text, font=font))))
+
+
+def measure_line_height(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont) -> int:
+    ascent, descent = font.getmetrics()
+    estimated_height = ascent + descent
+    if estimated_height > 0:
+        return estimated_height
+    bbox = draw.textbbox((0, 0), "Ag", font=font)
+    return max(1, bbox[3] - bbox[1])
 
 
 def layout_document(
@@ -1351,18 +1380,23 @@ def layout_document(
 
     layouts: list[LayoutBlock] = []
     line_layouts: list[LineLayout] = []
-    text_width = width - 320
-    cursor_y = 140
+    horizontal_margin = resolve_horizontal_margin(width)
+    text_width = max(240, width - (horizontal_margin * 2))
+    cursor_y = resolve_top_margin(viewport_height, paragraph_size)
     line_index = 0
+    heading_line_height = measure_line_height(draw, heading_font)
+    paragraph_line_height = measure_line_height(draw, paragraph_font)
 
     for block in blocks:
         if block.kind == "heading":
-            cursor_y += 42
+            cursor_y += max(24, int(round(heading_size * 0.45)))
             font = heading_font
-            spacing = 18
+            spacing = max(16, int(round(heading_size * 0.28)))
+            line_height = heading_line_height
         else:
             font = paragraph_font
-            spacing = 14
+            spacing = max(12, int(round(paragraph_size * 0.22)))
+            line_height = paragraph_line_height
 
         wrapped = wrap_text(draw, font, block.text, text_width)
         wrapped_lines = wrapped.splitlines() if wrapped else [block.text]
@@ -1370,9 +1404,7 @@ def layout_document(
         line_cursor_y = cursor_y
 
         for wrapped_line_index, line_text in enumerate(wrapped_lines):
-            bbox = draw.textbbox((0, 0), line_text, font=font)
-            line_width = bbox[2] - bbox[0]
-            line_height = bbox[3] - bbox[1]
+            line_width = measure_text_width(draw, font, line_text)
 
             line_layout = LineLayout(
                 index=line_index,
@@ -1397,16 +1429,18 @@ def layout_document(
 
         layouts.append(LayoutBlock(block=block, font=font, spacing=spacing, lines=block_lines))
 
-        cursor_y = line_cursor_y + (70 if block.kind == "heading" else 48)
+        cursor_y = line_cursor_y + (
+            max(56, int(round(heading_size * 0.95))) if block.kind == "heading" else max(34, int(round(paragraph_size * 0.82)))
+        )
 
-    total_height = max(viewport_height + 1, cursor_y + 180)
+    total_height = max(viewport_height + 1, cursor_y + max(120, int(round(viewport_height * 0.14))))
     return total_height, layouts, line_layouts
 
 
-def render_document_image(path: Path, layout_blocks: list[LayoutBlock], width: int, total_height: int, seed: int) -> int:
+def build_document_image(layout_blocks: list[LayoutBlock], width: int, total_height: int, seed: int) -> Image.Image:
     image = build_paper_background_image(width, total_height, seed)
     draw = ImageDraw.Draw(image)
-    left_margin = 160
+    left_margin = resolve_horizontal_margin(width)
 
     for item in layout_blocks:
         block = item.block
@@ -1422,7 +1456,13 @@ def render_document_image(path: Path, layout_blocks: list[LayoutBlock], width: i
         for line in item.lines:
             draw.text((left_margin, line.top_y), line.text, font=font, fill=fill)
 
+    return image
+
+
+def render_document_image(path: Path, layout_blocks: list[LayoutBlock], width: int, total_height: int, seed: int) -> int:
+    image = build_document_image(layout_blocks, width, total_height, seed)
     image.convert("RGB").save(path, format="PNG")
+    image.close()
     return total_height
 
 
@@ -1486,7 +1526,138 @@ def build_scroll_expression(anchors: list[tuple[float, float]], max_scroll: floa
     return f"min(max({expression},0),{max_scroll:.2f})"
 
 
-def render_video(document_path: Path, audio_path: Path, output_path: Path, width: int, height: int, duration: float, fps: int, scroll_expression: str) -> None:
+def resolve_video_codec(ffmpeg_path: str, requested_codec: str) -> str:
+    if requested_codec != "auto":
+        return requested_codec
+    return "libx264"
+
+
+def compute_hardware_bitrate(width: int, height: int, fps: int, *, hevc: bool) -> tuple[str, str, str]:
+    reference_pixels = 1920 * 1080 * 24
+    scale = (width * height * max(1, fps)) / float(reference_pixels)
+    base_bitrate = 8_000_000 if hevc else 12_000_000
+    bitrate = max(4_000_000, int(round(base_bitrate * max(scale, 0.35))))
+    maxrate = int(round(bitrate * 1.35))
+    bufsize = bitrate * 2
+    return str(bitrate), str(maxrate), str(bufsize)
+
+
+def resolve_video_preset(requested_preset: str, resolved_codec: str) -> str:
+    if requested_preset != "auto":
+        return requested_preset
+    if resolved_codec in {"libx264", "libx265"} and sys.platform == "darwin":
+        return "veryfast"
+    return "medium"
+
+
+def build_video_codec_args(
+    ffmpeg_path: str,
+    video_codec: str,
+    video_crf: int,
+    width: int,
+    height: int,
+    fps: int,
+    video_preset: str,
+) -> list[str]:
+    resolved_codec = resolve_video_codec(ffmpeg_path, video_codec)
+    resolved_preset = resolve_video_preset(video_preset, resolved_codec)
+    if resolved_codec == "hevc_videotoolbox":
+        bitrate, maxrate, bufsize = compute_hardware_bitrate(width, height, fps, hevc=True)
+        return [
+            "-c:v",
+            "hevc_videotoolbox",
+            "-tag:v",
+            "hvc1",
+            "-allow_sw",
+            "0",
+            "-profile:v",
+            "main",
+            "-prio_speed",
+            "1",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            maxrate,
+            "-bufsize",
+            bufsize,
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if resolved_codec == "h264_videotoolbox":
+        bitrate, maxrate, bufsize = compute_hardware_bitrate(width, height, fps, hevc=False)
+        return [
+            "-c:v",
+            "h264_videotoolbox",
+            "-allow_sw",
+            "0",
+            "-profile:v",
+            "high",
+            "-prio_speed",
+            "1",
+            "-b:v",
+            bitrate,
+            "-maxrate",
+            maxrate,
+            "-bufsize",
+            bufsize,
+            "-pix_fmt",
+            "yuv420p",
+        ]
+    if resolved_codec == "libx265":
+        return [
+            "-c:v",
+            "libx265",
+            "-tag:v",
+            "hvc1",
+            "-preset",
+            resolved_preset,
+            "-crf",
+            str(video_crf),
+            "-pix_fmt",
+            "yuv420p",
+        ]
+
+    return [
+        "-c:v",
+        "libx264",
+        "-tune",
+        "stillimage",
+        "-preset",
+        resolved_preset,
+        "-crf",
+        str(video_crf),
+        "-pix_fmt",
+        "yuv420p",
+    ]
+
+
+def run_ffmpeg_with_filter_script(command_prefix: list[str], filter_expression: str, command_suffix: list[str]) -> None:
+    with tempfile.NamedTemporaryFile("w", suffix=".ffscript", encoding="utf-8", delete=False) as handle:
+        handle.write(filter_expression)
+        handle.write("\n")
+        filter_script_path = Path(handle.name)
+    try:
+        subprocess.run(
+            [*command_prefix, "-filter_script:v", str(filter_script_path), *command_suffix],
+            check=True,
+        )
+    finally:
+        filter_script_path.unlink(missing_ok=True)
+
+
+def render_video(
+    document_path: Path,
+    audio_path: Path,
+    output_path: Path,
+    width: int,
+    height: int,
+    duration: float,
+    fps: int,
+    scroll_expression: str,
+    video_crf: int,
+    video_codec: str,
+    video_preset: str,
+) -> None:
     ffmpeg = require_binary("ffmpeg")
     filter_expression = f"crop={width}:{height}:0:'{scroll_expression}',fps={fps},format=yuv420p"
     command = [
@@ -1500,16 +1671,9 @@ def render_video(document_path: Path, audio_path: Path, output_path: Path, width
         str(document_path),
         "-i",
         str(audio_path),
-        "-vf",
-        filter_expression,
-        "-c:v",
-        "libx264",
-        "-preset",
-        "slow",
-        "-crf",
-        "28",
-        "-pix_fmt",
-        "yuv420p",
+    ]
+    suffix = [
+        *build_video_codec_args(ffmpeg, video_codec, video_crf, width, height, fps, video_preset),
         "-c:a",
         "aac",
         "-b:a",
@@ -1520,11 +1684,11 @@ def render_video(document_path: Path, audio_path: Path, output_path: Path, width
         f"{duration:.3f}",
         str(output_path),
     ]
-    subprocess.run(command, check=True)
+    run_ffmpeg_with_filter_script(command, filter_expression, suffix)
 
 
 def render_video_with_active_line(
-    document_path: Path,
+    document_image: Image.Image,
     audio_path: Path,
     output_path: Path,
     width: int,
@@ -1533,13 +1697,19 @@ def render_video_with_active_line(
     fps: int,
     anchors: list[tuple[float, float]],
     line_layouts: list[LineLayout],
+    video_crf: int,
+    video_codec: str,
+    video_preset: str,
 ) -> None:
     ffmpeg = require_binary("ffmpeg")
-    document_image = Image.open(document_path).convert("RGBA")
+    document_array = np.asarray(document_image, dtype=np.uint8)
     line_starts = [line.start for line in line_layouts]
     line_color = (176, 68, 58, 150)
+    line_rgb = np.array(line_color[:3], dtype=np.uint16).reshape(1, 1, 3)
+    line_alpha = int(line_color[3])
+    inverse_alpha = 255 - line_alpha
     underline_thickness = max(4, int(round(height * 0.008)))
-    left_margin = 160
+    left_margin = resolve_horizontal_margin(width)
     max_scroll = max(0, document_image.height - height)
     frame_count = max(1, int(math.floor(duration * fps)) + 1)
     process: subprocess.Popen[bytes] | None = None
@@ -1559,14 +1729,7 @@ def render_video_with_active_line(
         "-",
         "-i",
         str(audio_path),
-        "-c:v",
-        "libx264",
-        "-preset",
-        "slow",
-        "-crf",
-        "28",
-        "-pix_fmt",
-        "yuv420p",
+        *build_video_codec_args(ffmpeg, video_codec, video_crf, width, height, fps, video_preset),
         "-c:a",
         "aac",
         "-b:a",
@@ -1587,7 +1750,7 @@ def render_video_with_active_line(
             scroll_y = int(round(interpolate_anchors(anchors, time_value)))
             scroll_y = max(0, min(max_scroll, scroll_y))
 
-            frame = document_image.crop((0, scroll_y, width, scroll_y + height)).convert("RGBA")
+            frame = document_array[scroll_y : scroll_y + height, :, :].copy()
 
             if line_layouts:
                 line_index = bisect_right(line_starts, time_value) - 1
@@ -1602,20 +1765,18 @@ def render_video_with_active_line(
                         underline_width = max(2, int(round(active_line.width * progress)))
                         underline_y = int(round(active_line.top_y - scroll_y + active_line.height + 8))
                         if -underline_thickness < underline_y < height:
-                            draw = ImageDraw.Draw(frame, "RGBA")
-                            draw.rounded_rectangle(
-                                (
-                                    left_margin,
-                                    underline_y,
-                                    left_margin + underline_width,
-                                    underline_y + underline_thickness,
-                                ),
-                                radius=max(1, underline_thickness // 2),
-                                fill=line_color,
-                            )
+                            x0 = max(0, left_margin)
+                            x1 = min(width, left_margin + underline_width)
+                            y0 = max(0, underline_y)
+                            y1 = min(height, underline_y + underline_thickness)
+                            if x0 < x1 and y0 < y1:
+                                region = frame[y0:y1, x0:x1, :3].astype(np.uint16)
+                                blended = ((region * inverse_alpha) + (line_rgb * line_alpha)) // 255
+                                frame[y0:y1, x0:x1, :3] = blended.astype(np.uint8)
+                                frame[y0:y1, x0:x1, 3] = 255
 
             assert process.stdin is not None
-            process.stdin.write(frame.tobytes())
+            process.stdin.write(memoryview(frame))
 
         if process.stdin is not None:
             process.stdin.close()
@@ -1623,7 +1784,6 @@ def render_video_with_active_line(
         if returncode != 0:
             raise subprocess.CalledProcessError(returncode, command)
     finally:
-        document_image.close()
         if process is not None:
             if process.stdin is not None and not process.stdin.closed:
                 process.stdin.close()
@@ -1646,12 +1806,15 @@ def parse_args() -> argparse.Namespace:
         help="Directory containing chunk_*.wav files that match --chunk-text-dir and provide exact chunk timing",
     )
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
-    parser.add_argument("--width", type=int, default=1280, help="Viewport width")
-    parser.add_argument("--height", type=int, default=720, help="Viewport height")
+    parser.add_argument("--width", type=int, default=1920, help="Viewport width")
+    parser.add_argument("--height", type=int, default=1080, help="Viewport height")
     parser.add_argument("--fps", type=int, default=24, help="Output frames per second")
+    parser.add_argument("--video-crf", type=int, default=18, help="libx264 CRF value; higher is smaller and softer")
+    parser.add_argument("--video-codec", choices=VIDEO_CODEC_CHOICES, default="auto", help="Video codec")
+    parser.add_argument("--video-preset", choices=VIDEO_PRESET_CHOICES, default="auto", help="Software encoder preset")
     parser.add_argument("--font", default="Georgia", help="Document font name")
-    parser.add_argument("--paragraph-size", type=int, default=36, help="Paragraph font size")
-    parser.add_argument("--heading-size", type=int, default=58, help="Heading font size")
+    parser.add_argument("--paragraph-size", type=int, default=56, help="Paragraph font size")
+    parser.add_argument("--heading-size", type=int, default=88, help="Heading font size")
     parser.add_argument("--seed", type=int, default=13, help="Random seed for paper texture")
     parser.add_argument(
         "--kokoro-segment-dir",
@@ -1918,6 +2081,7 @@ def main() -> int:
     document_path = temp_dir_path / "document.png"
     metadata_path = temp_dir_path / "scroll_map.json"
     render_audio_path = args.audio
+    document_image: Image.Image | None = None
 
     try:
         if exact_timing_payload and exact_timing_payload["chapter_pauses"]:
@@ -1930,13 +2094,22 @@ def main() -> int:
             )
             duration = probe_audio_duration(render_audio_path)
 
-        render_document_image(
-            path=document_path,
-            layout_blocks=layout_blocks,
-            width=args.width,
-            total_height=document_height,
-            seed=args.seed,
-        )
+        if args.show_active_line:
+            document_image = build_document_image(
+                layout_blocks=layout_blocks,
+                width=args.width,
+                total_height=document_height,
+                seed=args.seed,
+            )
+            document_image.convert("RGB").save(document_path, format="PNG")
+        else:
+            render_document_image(
+                path=document_path,
+                layout_blocks=layout_blocks,
+                width=args.width,
+                total_height=document_height,
+                seed=args.seed,
+            )
         if args.show_active_line and render_anchors is not None:
             anchors = render_anchors
         elif exact_timing_payload:
@@ -1996,7 +2169,7 @@ def main() -> int:
         )
         if args.show_active_line:
             render_video_with_active_line(
-                document_path,
+                document_image if document_image is not None else Image.open(document_path).convert("RGBA"),
                 render_audio_path,
                 args.output,
                 args.width,
@@ -2005,10 +2178,25 @@ def main() -> int:
                 args.fps,
                 anchors,
                 line_layouts,
+                args.video_crf,
+                args.video_codec,
+                args.video_preset,
             )
         else:
             scroll_expression = build_scroll_expression(anchors, max_scroll=max(0.0, float(document_height - args.height)))
-            render_video(document_path, render_audio_path, args.output, args.width, args.height, duration, args.fps, scroll_expression)
+            render_video(
+                document_path,
+                render_audio_path,
+                args.output,
+                args.width,
+                args.height,
+                duration,
+                args.fps,
+                scroll_expression,
+                args.video_crf,
+                args.video_codec,
+                args.video_preset,
+            )
     except subprocess.CalledProcessError as exc:
         print(f"ffmpeg failed with exit code {exc.returncode}", file=sys.stderr)
         return exc.returncode or 1
@@ -2016,6 +2204,8 @@ def main() -> int:
         print(f"Video build failed: {exc}", file=sys.stderr)
         return 1
     finally:
+        if document_image is not None:
+            document_image.close()
         if cleanup_needed:
             temp_dir.cleanup()
 

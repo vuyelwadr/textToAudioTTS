@@ -11,14 +11,14 @@
         "audio_tests": true,
         "voice_tests": true,
         "voices": true,
-        "assets/voices": true,
+        // "assets/voices": true,
         "kukuro_all_voices": true,
         "test_output_edge": true,
         "test_output_edge_timed": true,
         "test_output_kukuro": true,
         "test_output_kukuro_timed": true,
         "test_output_neutts": true,
-        "**/*_output": true,
+        // "**/*_output": true,
         "**/*_timed": true
     },
     "search.exclude": {

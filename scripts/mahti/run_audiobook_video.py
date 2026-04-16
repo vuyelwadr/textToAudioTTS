@@ -31,12 +31,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--chunk-audio-dir", type=Path, help="Directory of chunk_*.wav files")
     parser.add_argument("--output", type=Path, help="Output MP4 path")
     parser.add_argument("--timing-output", type=Path, help="Where to write timing JSON")
-    parser.add_argument("--width", type=int, default=1280)
-    parser.add_argument("--height", type=int, default=720)
+    parser.add_argument("--width", type=int, default=1920)
+    parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--fps", type=int, default=24)
+    parser.add_argument("--video-codec", default="auto")
+    parser.add_argument("--video-crf", type=int, default=18)
+    parser.add_argument("--video-preset", default="auto")
     parser.add_argument("--font", default="Georgia")
-    parser.add_argument("--paragraph-size", type=int, default=36)
-    parser.add_argument("--heading-size", type=int, default=58)
+    parser.add_argument("--paragraph-size", type=int, default=56)
+    parser.add_argument("--heading-size", type=int, default=88)
     parser.add_argument("--focus-line-ratio", type=float, default=0.62)
     parser.add_argument("--show-active-line", action="store_true", help="Render the red progress line")
     parser.add_argument(
@@ -112,6 +115,12 @@ def build_command(
         str(args.height),
         "--fps",
         str(args.fps),
+        "--video-codec",
+        args.video_codec,
+        "--video-crf",
+        str(args.video_crf),
+        "--video-preset",
+        args.video_preset,
         "--font",
         args.font,
         "--paragraph-size",
@@ -204,6 +213,9 @@ def main() -> int:
         "chunk_text_dir": str(chunk_text_dir) if chunk_text_dir else None,
         "chunk_audio_dir": str(chunk_audio_dir) if chunk_audio_dir else None,
         "output": str(output_path),
+        "video_codec": args.video_codec,
+        "video_crf": args.video_crf,
+        "video_preset": args.video_preset,
         "show_active_line": args.show_active_line,
         "active_line_timing": args.active_line_timing if args.show_active_line else None,
         "active_line_asr_model": args.active_line_asr_model if args.show_active_line else None,
