@@ -34,24 +34,34 @@ AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-f
 INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
 OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/qwen3_faster_clone/chunks"
 LOG_DIR="$AUDIOBOOK_WORK_DIR/qwen3_faster_clone/logs"
-QWEN_WORKERS="${QWEN_WORKERS:-auto}"
+QWEN_WORKERS="${QWEN_WORKERS:-1}"
 REFERENCE_AUDIO="$MAHTI_WORK_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.wav"
+REFERENCE_TEXT="$MAHTI_WORK_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.transcript.auto.txt"
 
-python scripts/mahti/run_qwen3_batch_optimized.py \
-    --input-dir "$INPUT_DIR" \
-    --output-dir "$OUTPUT_DIR" \
-    --log-dir "$LOG_DIR" \
-    --prefix "chunk_" \
-    --reference-audio "$REFERENCE_AUDIO" \
-    --generation-mode "clone" \
-    --xvec-only \
-    --language "English" \
-    --max-new-tokens 2048 \
-    --temperature 0.88 \
-    --top-k 55 \
-    --top-p 1.0 \
-    --repetition-penalty 1.05 \
-    --workers "$QWEN_WORKERS" \
+qwen_args=(
+    --input-dir "$INPUT_DIR"
+    --output-dir "$OUTPUT_DIR"
+    --log-dir "$LOG_DIR"
+    --prefix "chunk_"
+    --reference-audio "$REFERENCE_AUDIO"
+    --generation-mode "clone"
+    --no-do-sample
+    --non-streaming-mode
+    --language "English"
+    --max-new-tokens 2048
+    --attn-implementation "sdpa"
+    --temperature 0.88
+    --top-k 55
+    --top-p 1.0
+    --repetition-penalty 1.05
+    --workers "$QWEN_WORKERS"
     --resume
+)
+
+if [[ -f "$REFERENCE_TEXT" ]]; then
+    qwen_args+=(--reference-text-file "$REFERENCE_TEXT")
+fi
+
+python scripts/mahti/run_qwen3_batch_optimized.py "${qwen_args[@]}"
 
 echo "=== QWEN3 BATCH PROCESSING DONE ==="

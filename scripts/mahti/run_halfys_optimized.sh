@@ -55,9 +55,12 @@ RESUME="${RESUME:-0}"
 
 INPUT_FILE="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/library/halfOfAYellowSun/half_of_a_yellow_sun.txt"
 REFERENCE_AUDIO="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.wav"
+REFERENCE_TEXT="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.transcript.auto.txt"
 OUTPUT_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-${MODE}"
 WORK_DIR="/scratch/project_2010549/ruwododa/textToAudioTTS-puhti/generated/audiobooks-half_of_a_yellow_sun-${MODE}"
 CHUNK_ROOT="$WORK_DIR/chunks"
+CHUNK_SIZE="${CHUNK_SIZE:-850}"
+MIN_CHUNK_SIZE="${MIN_CHUNK_SIZE:-200}"
 
 log "=== Half of a Yellow Sun - Optimized Run ==="
 log "REPO_ROOT: $REPO_ROOT"
@@ -74,8 +77,8 @@ if [[ "$RESUME" != "1" ]]; then
     python "$SCRIPT_DIR/../textChunkingAdapter.py" \
         --input "$INPUT_FILE" \
         --output-dir "$CHUNK_ROOT" \
-        --max-chunk-size 4500 \
-        --min-chunk-size 900 \
+        --max-chunk-size "$CHUNK_SIZE" \
+        --min-chunk-size "$MIN_CHUNK_SIZE" \
         --num-workers 10 \
         --prefix "half_of_a_yellow_sun"
     
@@ -112,12 +115,23 @@ for model in "${MODELS[@]}"; do
         vibevoice_realtime)
             MODEL_VENV="vibevoice"
             RUNNER_SCRIPT="$SCRIPT_DIR/run_vibevoice.py"
-            RUNNER_ARGS=("--mode" "realtime")
+            RUNNER_ARGS=("--mode" "realtime" "--speaker-name" "en-Mike_man" "--cfg-scale" "1.7" "--ddpm-steps" "8")
             ;;
         qwen3_faster_clone)
             MODEL_VENV="faster-qwen3-tts"
             RUNNER_SCRIPT="$SCRIPT_DIR/run_faster_qwen3_tts.py"
-            RUNNER_ARGS=("--generation-mode" "clone" "--xvec-only" "--reference-audio" "$REFERENCE_AUDIO")
+            RUNNER_ARGS=(
+                "--generation-mode" "clone"
+                "--no-do-sample"
+                "--non-streaming-mode"
+                "--temperature" "0.88"
+                "--top-k" "55"
+                "--attn-implementation" "sdpa"
+                "--reference-audio" "$REFERENCE_AUDIO"
+            )
+            if [[ -f "$REFERENCE_TEXT" ]]; then
+                RUNNER_ARGS+=("--reference-text-file" "$REFERENCE_TEXT")
+            fi
             ;;
         *)
             die "Unknown model: $model"

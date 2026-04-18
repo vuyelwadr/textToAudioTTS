@@ -32,16 +32,16 @@ AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-f
 INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
 OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/chunks"
 LOG_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/logs"
-VIBEVOICE_WORKERS="${VIBEVOICE_WORKERS:-auto}"
+VIBEVOICE_WORKERS="${VIBEVOICE_WORKERS:-1}"
 
 python scripts/mahti/run_vibevoice_batch_optimized.py \
     --input-dir "$INPUT_DIR" \
     --output-dir "$OUTPUT_DIR" \
     --log-dir "$LOG_DIR" \
     --prefix "chunk_" \
-    --speaker "Mike" \
-    --cfg-scale 1.5 \
-    --ddpm-steps 5 \
+    --speaker "en-Mike_man" \
+    --cfg-scale 1.7 \
+    --ddpm-steps 8 \
     --workers "$VIBEVOICE_WORKERS" \
     --resume
 

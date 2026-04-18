@@ -87,8 +87,8 @@ MODE_OUTPUTS: dict[str, str] = {
 _SPEAKER_A = "Alice"
 _SPEAKER_B = "Frank"
 # Preset for Realtime-0.5B (demo/voices/streaming_model/{name}.pt).
-# Keep the known-good baseline voice unless the caller overrides it.
-_REALTIME_SPEAKER = "Mike"
+# Keep the selected audiobook baseline voice unless the caller overrides it.
+_REALTIME_SPEAKER = "en-Mike_man"
 _REALTIME_LEADIN_TRIM_SECONDS = 12.5
 
 
@@ -177,6 +177,10 @@ runpy.run_path({str(script_path)!r}, run_name="__main__")
     )
 
 
+def _sanitize_artifact_component(value: str) -> str:
+    return "".join(ch if ch.isalnum() or ch in "._-" else "_" for ch in value)
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Run VibeVoice (1.5B and Realtime-0.5B) for the shared naturalness prompt.",
@@ -215,13 +219,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--cfg-scale",
         type=float,
-        default=1.5,
-        help="CFG guidance scale for Realtime-0.5B (1.5 is the recommended value).",
+        default=1.7,
+        help="CFG guidance scale for Realtime-0.5B.",
     )
     parser.add_argument(
         "--ddpm-steps",
         type=int,
-        default=5,
+        default=8,
         help="DDPM inference steps for Realtime-0.5B.",
     )
     parser.add_argument(
@@ -244,7 +248,7 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
-def _write_input_file(text: str, mode: str, scratch_dir: Path) -> Path:
+def _write_input_file(text: str, mode: str, scratch_dir: Path, artifact_stem: str) -> Path:
     """Write the prompt in VibeVoice's speaker-tagged line format.
 
     For multispeaker mode the text is split roughly in half at a sentence
@@ -252,7 +256,7 @@ def _write_input_file(text: str, mode: str, scratch_dir: Path) -> Path:
     text and a cached prompt, so we do not add a speaker tag there.
     """
     scratch_dir.mkdir(parents=True, exist_ok=True)
-    txt_path = scratch_dir / f"vibevoice_{mode}_input.txt"
+    txt_path = scratch_dir / f"{artifact_stem}.txt"
 
     if mode == "multispeaker":
         sentences = [s.strip() for s in text.replace(".", ".|").split("|") if s.strip()]
@@ -380,7 +384,19 @@ def main() -> None:
     scratch_out = cache_root / "vibevoice" / "outputs"
     scratch_out.mkdir(parents=True, exist_ok=True)
 
-    txt_path = _write_input_file(text, args.mode, scratch_dir)
+    artifact_stem = _sanitize_artifact_component(
+        "__".join(
+            [
+                "vibevoice",
+                args.mode,
+                args.speaker_name,
+                args.input.stem,
+                output_path.parent.parent.name if output_path.parent.name == "chunks" else output_path.stem,
+                str(os.getpid()),
+            ]
+        )
+    )
+    txt_path = _write_input_file(text, args.mode, scratch_dir, artifact_stem)
     attn_implementation = _resolve_attn_implementation()
 
     if args.mode == "realtime":

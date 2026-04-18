@@ -49,8 +49,11 @@ VIDEO_OUTPUT="${VIDEO_OUTPUT:-}"
 VIDEO_TIMING_OUTPUT="${VIDEO_TIMING_OUTPUT:-}"
 INPUT_FILE="${INPUT_FILE:-$REPO_ROOT/library/halfOfAYellowSun/half_of_a_yellow_sun.txt}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.wav}"
+REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.transcript.auto.txt}"
 OUTPUT_DIR="${OUTPUT_DIR:-$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-${MODE}}"
 WORK_DIR="${WORK_DIR:-$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-${MODE}}"
+CHUNK_SIZE="${CHUNK_SIZE:-850}"
+MIN_CHUNK_SIZE="${MIN_CHUNK_SIZE:-200}"
 
 args=(
     --input "$INPUT_FILE"
@@ -58,7 +61,13 @@ args=(
     --output-dir "$OUTPUT_DIR"
     --work-dir "$WORK_DIR"
     --reference-audio "$REFERENCE_AUDIO"
+    --chunk-size "$CHUNK_SIZE"
+    --min-chunk-size "$MIN_CHUNK_SIZE"
 )
+
+if [[ -f "$REFERENCE_TEXT_FILE" ]]; then
+    args+=(--reference-text-file "$REFERENCE_TEXT_FILE")
+fi
 
 case "$MODE" in
     preflight)

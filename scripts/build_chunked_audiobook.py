@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable
 
+from chunk_alignment_audit import audit_chunk_alignment
 from textChunkingAdapter import WebTTSChunker
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -22,12 +23,15 @@ DEFAULT_WORK_DIR = DEFAULT_OUTPUT_DIR / ".work"
 USER_REFERENCE_AUDIO = (
     REPO_ROOT / "outputs" / "video_downloads" / "haCxgJSFmFc" / "haCxgJSFmFc_reference_8s.wav"
 )
+USER_REFERENCE_TEXT_FILE = USER_REFERENCE_AUDIO.with_suffix(".transcript.auto.txt")
 DEFAULT_REFERENCE_AUDIO = (
     USER_REFERENCE_AUDIO
     if USER_REFERENCE_AUDIO.exists()
     else REPO_ROOT / "assets" / "audio_samples" / "brothersKarmatzov.clone_ref_5s.wav"
 )
-DEFAULT_REFERENCE_TEXT_FILE: Path | None = None
+DEFAULT_REFERENCE_TEXT_FILE: Path | None = (
+    USER_REFERENCE_TEXT_FILE if USER_REFERENCE_TEXT_FILE.exists() else None
+)
 
 
 @dataclass(frozen=True)
@@ -52,7 +56,10 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         runner_args=(
             "--generation-mode",
             "clone",
-            "--xvec-only",
+            "--no-do-sample",
+            "--non-streaming-mode",
+            "--attn-implementation",
+            "sdpa",
             "--temperature",
             "0.88",
             "--top-k",
@@ -62,13 +69,16 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         batch_runner_args=(
             "--generation-mode",
             "clone",
-            "--xvec-only",
+            "--no-do-sample",
+            "--non-streaming-mode",
+            "--attn-implementation",
+            "sdpa",
             "--temperature",
             "0.88",
             "--top-k",
             "55",
             "--workers",
-            "auto",
+            "1",
         ),
     ),
     "vibevoice_realtime": ModelSpec(
@@ -77,17 +87,15 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         venv_name="vibevoice",
         bootstrap_script=REPO_ROOT / "scripts" / "mahti" / "bootstrap_vibevoice.sh",
         runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice.py",
-        runner_args=("--mode", "realtime", "--speaker-name", "Mike"),
-        batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice_batch_optimized.py",
-        batch_runner_args=(
-            "--speaker",
-            "Mike",
+        runner_args=(
+            "--mode",
+            "realtime",
+            "--speaker-name",
+            "en-Mike_man",
             "--cfg-scale",
-            "1.5",
+            "1.7",
             "--ddpm-steps",
-            "5",
-            "--workers",
-            "auto",
+            "8",
         ),
     ),
 }
@@ -121,13 +129,13 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--chunk-size",
         type=int,
-        default=4500,
+        default=850,
         help="Maximum characters per text chunk",
     )
     parser.add_argument(
         "--min-chunk-size",
         type=int,
-        default=900,
+        default=200,
         help="Minimum characters per chunk",
     )
     parser.add_argument(
@@ -173,6 +181,41 @@ def parse_args() -> argparse.Namespace:
         "--parallel-models",
         action="store_true",
         help="Render multiple models concurrently, one CUDA device per model",
+    )
+    parser.add_argument(
+        "--audit-chunks",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Audit chunk audio/text alignment before joining the final audiobook WAV",
+    )
+    parser.add_argument(
+        "--audit-asr-model",
+        default="small.en",
+        help="faster-whisper model used for chunk alignment audit",
+    )
+    parser.add_argument(
+        "--audit-asr-device",
+        choices=("auto", "cpu", "cuda"),
+        default="auto",
+        help="Device used for chunk alignment audit",
+    )
+    parser.add_argument(
+        "--audit-neighbor-window",
+        type=int,
+        default=1,
+        help="Neighbor chunk window used during chunk alignment audit",
+    )
+    parser.add_argument(
+        "--audit-cache-dir",
+        type=Path,
+        default=None,
+        help="Optional shared ASR cache directory for chunk alignment audit",
+    )
+    parser.add_argument(
+        "--audit-workers",
+        type=int,
+        default=1,
+        help="Parallel worker count for chunk alignment audit",
     )
     return parser.parse_args()
 
@@ -225,6 +268,9 @@ def chunk_input_text(
 def load_chunk_manifest(
     input_path: Path,
     chunk_root: Path,
+    *,
+    chunk_size: int,
+    min_chunk_size: int,
 ) -> tuple[Path, Path, list[Path], dict]:
     manifest_path = chunk_root / f"{input_path.stem}_manifest.json"
     plan_path = chunk_root / "processing_plan.json"
@@ -233,6 +279,15 @@ def load_chunk_manifest(
         raise FileNotFoundError(f"Chunk manifest not found: {manifest_path}")
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    metadata = manifest.get("metadata", {})
+    if metadata.get("max_chunk_size") != chunk_size:
+        raise FileNotFoundError(
+            f"Chunk manifest max_chunk_size={metadata.get('max_chunk_size')} does not match requested {chunk_size}"
+        )
+    if metadata.get("min_chunk_size") != min_chunk_size:
+        raise FileNotFoundError(
+            f"Chunk manifest min_chunk_size={metadata.get('min_chunk_size')} does not match requested {min_chunk_size}"
+        )
     chunks = sorted(manifest["chunks"], key=lambda chunk: int(chunk["chunk_id"]))
     chunk_files = [chunk_root / chunk["filename"] for chunk in chunks]
 
@@ -299,6 +354,27 @@ def is_valid_wav(path: Path) -> bool:
     return path.exists() and path.stat().st_size > MIN_VALID_WAV_BYTES
 
 
+def audit_summary_has_truncated_chunks(
+    audit_summary: dict,
+    *,
+    min_expected_ratio: float = 0.80,
+    min_actual_ratio_for_truncation: float = 0.85,
+) -> bool:
+    for chunk in audit_summary.get("chunks", []):
+        score = chunk.get("current_score") or chunk.get("best_candidate") or {}
+        try:
+            expected_ratio = float(score.get("expected_ratio", 1.0))
+            actual_ratio = float(score.get("actual_ratio", 0.0))
+        except (TypeError, ValueError):
+            continue
+        if (
+            expected_ratio < min_expected_ratio
+            and actual_ratio >= min_actual_ratio_for_truncation
+        ):
+            return True
+    return False
+
+
 def load_existing_render_result(
     model_name: str,
     chunk_files: list[Path],
@@ -306,6 +382,7 @@ def load_existing_render_result(
     audiobook_stem: str,
     model_root: Path,
     output_dir: Path,
+    require_audit: bool,
 ) -> dict | None:
     model_dir = model_root / model_name
     manifest_path = model_dir / "render_manifest.json"
@@ -337,6 +414,21 @@ def load_existing_render_result(
         return None
     if not all(is_valid_wav(path) for path in chunk_outputs):
         return None
+    if require_audit:
+        audit_summary_path = result.get("audit_summary_path")
+        if not audit_summary_path:
+            return None
+        audit_path = Path(audit_summary_path)
+        if not audit_path.exists():
+            return None
+        try:
+            audit_summary = json.loads(audit_path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return None
+        if audit_summary.get("blocking_issue_count", 0):
+            return None
+        if audit_summary_has_truncated_chunks(audit_summary):
+            return None
 
     reused_result = dict(result)
     reused_result["final_output"] = str(existing_output)
@@ -364,6 +456,7 @@ def write_model_script(
     script_path = model_dir / "run_chunks.sh"
     batch_mode = spec.batch_runner_script is not None
     runner_script = spec.batch_runner_script if batch_mode else spec.runner_script
+    worker_manifest_path = logs_dir / "batch_worker_manifest.json"
 
     chunk_outputs = [chunk_audio_dir / f"{chunk_text.stem}.wav" for chunk_text in chunk_files]
     runner_args = (
@@ -396,10 +489,6 @@ def write_model_script(
             'export MAHTI_CACHE_ROOT="$MAHTI_WORK_ROOT/cache"',
         ]
     )
-    if model_name == "vibevoice_realtime":
-        lines.append(
-            'export MAHTI_EXTERNAL_ROOT="/projappl/project_2010549/textToAudioTTS-puhti/external"'
-        )
     lines.extend(
         [
             f"source {shlex.quote(str(spec.bootstrap_script.relative_to(REPO_ROOT)))}",
@@ -426,16 +515,21 @@ def write_model_script(
     )
     lines.extend(f"  {shlex.quote(str(path))}" for path in chunk_outputs)
     if batch_mode:
+        worker_manifest_path.write_text(
+            json.dumps([str(path) for path in chunk_files], indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
         lines.extend(
             [
                 ")",
                 f"input_dir={shlex.quote(str(chunk_root))}",
                 f"output_dir={shlex.quote(str(chunk_audio_dir))}",
+                f"worker_manifest={shlex.quote(str(worker_manifest_path))}",
                 'if [[ "$force_flag" -eq 1 ]]; then',
                 '  rm -f "${chunk_outputs[@]}"',
                 "fi",
                 'echo "[run] batch: $(basename "$runner_script")"',
-                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" --log-dir "$logs_dir" "${runner_args[@]}" >"$model_run_log" 2>&1',
+                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" --log-dir "$logs_dir" --worker-manifest "$worker_manifest" "${runner_args[@]}" >"$model_run_log" 2>&1',
                 'for chunk_output in "${chunk_outputs[@]}"; do',
                 '  if [[ ! -s "$chunk_output" ]]; then',
                 '    echo "[error] missing chunk output: $chunk_output"',
@@ -527,6 +621,12 @@ def render_model(
     reference_text_file: Path | None,
     force: bool,
     dry_run: bool,
+    audit_chunks: bool,
+    audit_asr_model: str,
+    audit_asr_device: str,
+    audit_neighbor_window: int,
+    audit_cache_dir: Path | None,
+    audit_workers: int,
     cuda_visible_device: str | None = None,
 ) -> dict:
     spec = MODEL_SPECS[model_name]
@@ -614,6 +714,33 @@ def render_model(
         missing = len(chunk_files) - len(expected_outputs)
         raise RuntimeError(f"{spec.label} did not produce all chunk wavs ({missing} missing)")
 
+    audit_summary_path = model_dir / "chunk_audit" / "audit_summary.json"
+    corrected_chunk_text_dir = model_dir / "chunk_audit" / "corrected_chunk_text"
+    if audit_chunks:
+        audit_root = model_dir / "chunk_audit"
+        effective_cache_dir = audit_cache_dir / model_name if audit_cache_dir is not None else audit_root / "asr_cache"
+        audit_summary = audit_chunk_alignment(
+            chunk_files,
+            expected_outputs,
+            output_root=audit_root,
+            transcription_model=audit_asr_model,
+            device=audit_asr_device,
+            cache_dir=effective_cache_dir,
+            neighbor_window=audit_neighbor_window,
+            workers=audit_workers,
+        )
+        result["audit_summary_path"] = str(audit_summary_path)
+        result["corrected_chunk_text_dir"] = str(corrected_chunk_text_dir)
+        result["blocking_chunk_indices"] = audit_summary["blocking_chunk_indices"]
+        result["trimmed_chunk_indices"] = audit_summary["trimmed_chunk_indices"]
+        if audit_summary["blocking_issue_count"] > 0:
+            result["status"] = "audit_failed"
+            manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+            raise RuntimeError(
+                f"{spec.label} chunk audit failed for chunk indices: "
+                f"{', '.join(str(index) for index in audit_summary['blocking_chunk_indices'][:20])}"
+            )
+
     join_wavs(expected_outputs, final_output)
     if legacy_output.exists():
         legacy_output.unlink()
@@ -652,7 +779,12 @@ def main() -> int:
 
     if not args.force:
         try:
-            manifest_path, plan_path, chunk_files, manifest = load_chunk_manifest(args.input, chunk_root)
+            manifest_path, plan_path, chunk_files, manifest = load_chunk_manifest(
+                args.input,
+                chunk_root,
+                chunk_size=args.chunk_size,
+                min_chunk_size=args.min_chunk_size,
+            )
             print(f"Reusing existing chunk manifest: {manifest_path}")
         except FileNotFoundError:
             manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
@@ -695,6 +827,7 @@ def main() -> int:
                 audiobook_stem=audiobook_stem,
                 model_root=work_dir,
                 output_dir=output_dir,
+                require_audit=args.audit_chunks,
             )
             if existing_result is not None:
                 print(
@@ -737,6 +870,12 @@ def main() -> int:
                     reference_text_file=args.reference_text_file,
                     force=args.force,
                     dry_run=args.dry_run,
+                    audit_chunks=args.audit_chunks,
+                    audit_asr_model=args.audit_asr_model,
+                    audit_asr_device=args.audit_asr_device,
+                    audit_neighbor_window=args.audit_neighbor_window,
+                    audit_cache_dir=args.audit_cache_dir,
+                    audit_workers=args.audit_workers,
                     cuda_visible_device=cuda_devices[index],
                 ): model_name
                 for index, model_name in enumerate(models_to_render)
@@ -770,6 +909,12 @@ def main() -> int:
                 reference_text_file=args.reference_text_file,
                 force=args.force,
                 dry_run=args.dry_run,
+                audit_chunks=args.audit_chunks,
+                audit_asr_model=args.audit_asr_model,
+                audit_asr_device=args.audit_asr_device,
+                audit_neighbor_window=args.audit_neighbor_window,
+                audit_cache_dir=args.audit_cache_dir,
+                audit_workers=args.audit_workers,
             )
 
     run_summaries = [run_summaries_by_model[model_name] for model_name in args.models]
