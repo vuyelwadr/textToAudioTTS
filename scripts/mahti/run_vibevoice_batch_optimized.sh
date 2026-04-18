@@ -42,6 +42,7 @@ python scripts/mahti/run_vibevoice_batch_optimized.py \
     --speaker "en-Mike_man" \
     --cfg-scale 1.7 \
     --ddpm-steps 8 \
+    --dtype fp32 \
     --workers "$VIBEVOICE_WORKERS" \
     --resume
 
