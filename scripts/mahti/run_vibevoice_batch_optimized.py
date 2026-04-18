@@ -388,8 +388,46 @@ def _load_runtime(
     all_prefilled_outputs = torch.load(
         voice_sample, map_location=target_device, weights_only=False
     )
+    all_prefilled_outputs = _cast_prefilled_outputs(
+        all_prefilled_outputs,
+        device=target_device,
+        dtype=resolved_dtype,
+    )
 
     return processor, model, all_prefilled_outputs, target_device
+
+
+def _cast_prefilled_outputs(payload, *, device: str, dtype):
+    if torch.is_tensor(payload):
+        tensor = payload.to(device)
+        if dtype is not None and torch.is_floating_point(tensor):
+            tensor = tensor.to(dtype=dtype)
+        return tensor
+    if isinstance(payload, dict):
+        if type(payload) is not dict:
+            cloned = copy.copy(payload)
+            for key, value in payload.items():
+                cloned[key] = _cast_prefilled_outputs(
+                    value,
+                    device=device,
+                    dtype=dtype,
+                )
+            return cloned
+        return {
+            key: _cast_prefilled_outputs(value, device=device, dtype=dtype)
+            for key, value in payload.items()
+        }
+    if isinstance(payload, list):
+        return [
+            _cast_prefilled_outputs(item, device=device, dtype=dtype)
+            for item in payload
+        ]
+    if isinstance(payload, tuple):
+        return tuple(
+            _cast_prefilled_outputs(item, device=device, dtype=dtype)
+            for item in payload
+        )
+    return payload
 
 
 def _render_chunk(
@@ -400,6 +438,7 @@ def _render_chunk(
     model,
     all_prefilled_outputs,
     target_device: str,
+    resolved_dtype,
     cfg_scale: float,
     trim_leading_seconds: float | None,
     log_prefix: str,
@@ -419,7 +458,10 @@ def _render_chunk(
 
     for key, value in list(inputs.items()):
         if torch.is_tensor(value):
-            inputs[key] = value.to(target_device)
+            tensor = value.to(target_device)
+            if resolved_dtype is not None and torch.is_floating_point(tensor):
+                tensor = tensor.to(dtype=resolved_dtype)
+            inputs[key] = tensor
 
     start_time = time.time()
     with torch.inference_mode():
@@ -501,6 +543,7 @@ def _worker_main(
                     model=model,
                     all_prefilled_outputs=all_prefilled_outputs,
                     target_device=target_device,
+                    resolved_dtype=resolved_dtype,
                     cfg_scale=cfg_scale,
                     trim_leading_seconds=trim_leading_seconds,
                     log_prefix=log_prefix,
@@ -570,6 +613,7 @@ def process_chunk_batch(
     if (
         worker_manifest_path is None
         and resolved_device == "cuda"
+        and worker_count != "1"
         and len(visible_devices) > 1
         and len(pending_items) > 1
     ):
