@@ -97,17 +97,6 @@ MODEL_SPECS: dict[str, ModelSpec] = {
             "--ddpm-steps",
             "8",
         ),
-        batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_vibevoice_batch_optimized.py",
-        batch_runner_args=(
-            "--speaker",
-            "en-Mike_man",
-            "--cfg-scale",
-            "1.7",
-            "--ddpm-steps",
-            "8",
-            "--workers",
-            "1",
-        ),
     ),
 }
 MIN_VALID_WAV_BYTES = 1000
