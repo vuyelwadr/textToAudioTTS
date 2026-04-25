@@ -16,7 +16,10 @@
 .env
 .env/
 .conda/
+.audit-venv/
 .venv/
+.venv*
+.venv*/
 .venv-*/
 .venv-kokoro-legacy/
 .venv-pocket-tts/
