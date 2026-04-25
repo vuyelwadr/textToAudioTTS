@@ -505,9 +505,8 @@ def write_model_script(
     lines.extend(
         [
             "source scripts/mahti/common.sh",
-            'export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"',
             'export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"',
-            'export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"',
+            'export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"',
             'export MAHTI_MODEL_ROOT="$MAHTI_WORK_ROOT/models"',
             'export MAHTI_CACHE_ROOT="$MAHTI_WORK_ROOT/cache"',
         ]
