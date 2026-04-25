@@ -153,6 +153,20 @@ def load_chunk_text_directory(chunk_dir: Path) -> str:
     return "".join(load_chunk_texts_directory(chunk_dir))
 
 
+def source_text_for_chunk_subset(reference_text: str, chunk_texts: list[str]) -> str:
+    normalized_reference = normalize_text(reference_text)
+    if not chunk_texts:
+        return normalized_reference
+
+    try:
+        spans = locate_chunk_spans(normalized_reference, chunk_texts)
+    except RuntimeError:
+        return "\n\n".join(chunk_texts)
+    start = spans[0][0]
+    end = spans[-1][1]
+    return normalized_reference[start:end].strip()
+
+
 def load_chunk_audio_duration_entries(chunk_dir: Path) -> list[tuple[int, float]]:
     chunk_paths: list[tuple[int, Path]] = []
     for path in chunk_dir.iterdir():
@@ -167,6 +181,29 @@ def load_chunk_audio_duration_entries(chunk_dir: Path) -> list[tuple[int, float]
         raise RuntimeError(f"No chunk audio files were found in {chunk_dir}")
 
     return [(chunk_index, probe_audio_duration(path)) for chunk_index, path in sorted(chunk_paths, key=lambda item: item[0])]
+
+
+def load_chunk_duration_manifest_entries(manifest_path: Path) -> list[tuple[int, float]]:
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    if not isinstance(payload, list) or not payload:
+        raise RuntimeError(f"Chunk duration manifest must be a non-empty list: {manifest_path}")
+
+    entries: list[tuple[int, float]] = []
+    for item in payload:
+        if not isinstance(item, dict):
+            raise RuntimeError(f"Chunk duration manifest entry must be an object: {manifest_path}")
+        try:
+            chunk_index = int(item["chunk_index"])
+            duration = float(item["duration_seconds"])
+        except (KeyError, TypeError, ValueError) as exc:
+            raise RuntimeError(
+                f"Chunk duration manifest entries must contain numeric chunk_index and duration_seconds: {manifest_path}"
+            ) from exc
+        entries.append((chunk_index, duration))
+
+    if not entries:
+        raise RuntimeError(f"No chunk duration entries were found in {manifest_path}")
+    return sorted(entries, key=lambda item: item[0])
 
 
 def load_chunk_audio_path_entries(chunk_dir: Path) -> list[tuple[int, Path]]:
@@ -272,6 +309,21 @@ def resolve_asr_device(preferred: str) -> str:
     if resolve_visible_cuda_devices():
         return "cuda"
     return "cpu"
+
+
+def resolve_asr_worker_count(requested: str | None, device: str, task_count: int) -> int:
+    if task_count <= 1:
+        return 1
+
+    raw_value = (requested or "auto").strip().lower()
+    if raw_value != "auto":
+        return max(1, min(int(raw_value), task_count))
+
+    if device == "cuda":
+        return min(max(1, len(resolve_visible_cuda_devices())), task_count)
+
+    cpu_count = os.cpu_count() or 1
+    return min(task_count, max(1, min(cpu_count - 1, 8)))
 
 
 def build_asr_cache_path(audio_path: Path, model_name: str, cache_dir: Path | None) -> Path:
@@ -505,6 +557,10 @@ def _align_chunk_asr_shard(
 ) -> list[dict[str, object]]:
     if device == "cuda" and cuda_visible_device:
         os.environ["CUDA_VISIBLE_DEVICES"] = cuda_visible_device
+    elif device == "cpu":
+        os.environ.setdefault("OMP_NUM_THREADS", "1")
+        os.environ.setdefault("MKL_NUM_THREADS", "1")
+        os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
     global _WHISPER_MODEL_CACHE
     _WHISPER_MODEL_CACHE = {}
@@ -1146,6 +1202,7 @@ def assign_line_timing_from_chunk_asr(
     model_name: str,
     device: str,
     cache_dir: Path | None = None,
+    workers: str | None = "auto",
 ) -> tuple[list[LineLayout], float]:
     if not line_layouts:
         return [], 0.0
@@ -1184,16 +1241,15 @@ def assign_line_timing_from_chunk_asr(
             }
         )
 
-    if device == "cuda":
-        cuda_devices = resolve_visible_cuda_devices()
-    else:
-        cuda_devices = []
+    cuda_devices = resolve_visible_cuda_devices() if device == "cuda" else []
+    worker_count = resolve_asr_worker_count(workers, device, len(chunk_tasks))
 
-    if device == "cuda" and len(cuda_devices) > 1 and len(chunk_tasks) > 1:
-        shard_count = min(len(cuda_devices), len(chunk_tasks))
+    if worker_count > 1:
+        shard_count = worker_count
         shards = [[] for _ in range(shard_count)]
         for task_index, chunk_task in enumerate(chunk_tasks):
             shards[task_index % shard_count].append(chunk_task)
+        shard_devices = cuda_devices[:shard_count] if device == "cuda" else [None] * shard_count
 
         with ProcessPoolExecutor(
             max_workers=shard_count,
@@ -1206,7 +1262,7 @@ def assign_line_timing_from_chunk_asr(
                     model_name=model_name,
                     device=device,
                     cache_dir=str(cache_dir) if cache_dir else None,
-                    cuda_visible_device=cuda_devices[index],
+                    cuda_visible_device=shard_devices[index],
                 )
                 for index, shard in enumerate(shards)
                 if shard
@@ -1279,9 +1335,50 @@ def build_paper_background_image(width: int, height: int, seed: int) -> Image.Im
     return Image.fromarray(rgb, mode="RGB").convert("RGBA")
 
 
+DEFAULT_FONT_PATH_CANDIDATES = (
+    Path("/System/Library/Fonts/Supplemental/Georgia.ttf"),
+    Path("/Library/Fonts/Georgia.ttf"),
+    Path.home() / "Library" / "Fonts" / "Georgia.ttf",
+    Path("/usr/share/fonts/truetype/msttcorefonts/Georgia.ttf"),
+    Path("/usr/share/fonts/truetype/msttcorefonts/georgia.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+    Path("/usr/share/fonts/dejavu/DejaVuSerif.ttf"),
+)
+
+DEFAULT_FONT_NAME_CANDIDATES = (
+    "Georgia",
+    "Times New Roman",
+    "DejaVu Serif",
+    "DejaVuSerif.ttf",
+)
+
+
+def choose_default_font_argument() -> str:
+    for candidate in DEFAULT_FONT_PATH_CANDIDATES:
+        if candidate.exists():
+            return str(candidate)
+
+    for candidate_name in DEFAULT_FONT_NAME_CANDIDATES:
+        try:
+            ImageFont.truetype(candidate_name, 72)
+            return candidate_name
+        except OSError:
+            continue
+
+    tried = ", ".join([str(path) for path in DEFAULT_FONT_PATH_CANDIDATES] + list(DEFAULT_FONT_NAME_CANDIDATES))
+    raise RuntimeError(f"Unable to find a default scalable serif font. Tried: {tried}")
+
+
 def resolve_font(font_name: str, font_size: int) -> ImageFont.ImageFont:
+    requested_font_name = font_name.strip()
+    allow_default_family_fallback = requested_font_name.lower() in {"", "auto", "default"}
+    if allow_default_family_fallback:
+        font_name = choose_default_font_argument()
+    else:
+        font_name = requested_font_name
     font_path = Path(font_name)
     candidates: list[Path] = []
+    attempted: list[str] = []
     if font_path.exists():
         candidates.append(font_path)
     else:
@@ -1295,19 +1392,26 @@ def resolve_font(font_name: str, font_size: int) -> ImageFont.ImageFont:
                 candidates.append(font_dir / f"{font_name}{extension}")
 
     for candidate in candidates:
+        attempted.append(str(candidate))
         if candidate.exists():
             try:
                 return ImageFont.truetype(str(candidate), font_size)
             except OSError:
                 continue
 
-    for candidate_name in (font_name, "Georgia", "Times New Roman", "DejaVuSerif.ttf"):
+    fallback_names = (font_name,) if not allow_default_family_fallback else (font_name, *DEFAULT_FONT_NAME_CANDIDATES)
+    for candidate_name in fallback_names:
+        attempted.append(candidate_name)
         try:
             return ImageFont.truetype(candidate_name, font_size)
         except OSError:
             continue
 
-    return ImageFont.load_default()
+    tried = ", ".join(dict.fromkeys(attempted))
+    raise RuntimeError(
+        f"Unable to resolve a scalable font for {font_name!r} at size {font_size}. "
+        f"Tried: {tried or font_name}"
+    )
 
 
 def wrap_text(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, text: str, max_width: int) -> str:
@@ -1364,6 +1468,16 @@ def measure_line_height(draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont) ->
     return max(1, bbox[3] - bbox[1])
 
 
+def validate_font_metrics(font_name: str, label: str, requested_size: int, line_height: int) -> None:
+    minimum_expected_height = max(12, int(round(requested_size * 0.72)))
+    if line_height < minimum_expected_height:
+        raise RuntimeError(
+            f"Resolved {label} font metrics are too small for {font_name!r}: "
+            f"requested {requested_size}px, measured line height {line_height}px. "
+            "Refusing to render because this would produce unreadably tiny text."
+        )
+
+
 def layout_document(
     source_text: str,
     blocks: list[Block],
@@ -1386,6 +1500,8 @@ def layout_document(
     line_index = 0
     heading_line_height = measure_line_height(draw, heading_font)
     paragraph_line_height = measure_line_height(draw, paragraph_font)
+    validate_font_metrics(font_name, "heading", heading_size, heading_line_height)
+    validate_font_metrics(font_name, "paragraph", paragraph_size, paragraph_line_height)
 
     for block in blocks:
         if block.kind == "heading":
@@ -1645,6 +1761,22 @@ def run_ffmpeg_with_filter_script(command_prefix: list[str], filter_expression: 
         filter_script_path.unlink(missing_ok=True)
 
 
+def is_streaming_output(output_path: Path) -> bool:
+    return str(output_path) == "-"
+
+
+def build_output_target_args(output_path: Path) -> list[str]:
+    if is_streaming_output(output_path):
+        return [
+            "-movflags",
+            "frag_keyframe+empty_moov+default_base_moof",
+            "-f",
+            "mp4",
+            "pipe:1",
+        ]
+    return ["-movflags", "+faststart", str(output_path)]
+
+
 def render_video(
     document_path: Path,
     audio_path: Path,
@@ -1678,11 +1810,9 @@ def render_video(
         "aac",
         "-b:a",
         "192k",
-        "-movflags",
-        "+faststart",
         "-t",
         f"{duration:.3f}",
-        str(output_path),
+        *build_output_target_args(output_path),
     ]
     run_ffmpeg_with_filter_script(command, filter_expression, suffix)
 
@@ -1734,11 +1864,9 @@ def render_video_with_active_line(
         "aac",
         "-b:a",
         "192k",
-        "-movflags",
-        "+faststart",
         "-t",
         f"{duration:.3f}",
-        str(output_path),
+        *build_output_target_args(output_path),
     ]
 
     try:
@@ -1805,6 +1933,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Directory containing chunk_*.wav files that match --chunk-text-dir and provide exact chunk timing",
     )
+    parser.add_argument(
+        "--chunk-duration-manifest",
+        type=Path,
+        help="JSON manifest with exact chunk_index/duration_seconds pairs for --chunk-text-dir",
+    )
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
     parser.add_argument("--width", type=int, default=1920, help="Viewport width")
     parser.add_argument("--height", type=int, default=1080, help="Viewport height")
@@ -1812,7 +1945,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--video-crf", type=int, default=18, help="libx264 CRF value; higher is smaller and softer")
     parser.add_argument("--video-codec", choices=VIDEO_CODEC_CHOICES, default="auto", help="Video codec")
     parser.add_argument("--video-preset", choices=VIDEO_PRESET_CHOICES, default="auto", help="Software encoder preset")
-    parser.add_argument("--font", default="Georgia", help="Document font name")
+    parser.add_argument(
+        "--font",
+        default="auto",
+        help="Document font family or path. 'auto' selects a verified scalable serif font.",
+    )
     parser.add_argument("--paragraph-size", type=int, default=56, help="Paragraph font size")
     parser.add_argument("--heading-size", type=int, default=88, help="Heading font size")
     parser.add_argument("--seed", type=int, default=13, help="Random seed for paper texture")
@@ -1883,6 +2020,11 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="Optional directory for cached faster-whisper word timings",
     )
+    parser.add_argument(
+        "--active-line-asr-workers",
+        default="auto",
+        help="Worker count for chunked ASR active-line timing, or 'auto'",
+    )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate assets")
     return parser.parse_args()
 
@@ -1905,14 +2047,23 @@ def main() -> int:
     if args.chunk_audio_dir is not None and not args.chunk_audio_dir.exists():
         print(f"Chunk audio directory not found: {args.chunk_audio_dir}", file=sys.stderr)
         return 1
+    if args.chunk_duration_manifest is not None and not args.chunk_duration_manifest.exists():
+        print(f"Chunk duration manifest not found: {args.chunk_duration_manifest}", file=sys.stderr)
+        return 1
+    if args.chunk_audio_dir is not None and args.chunk_duration_manifest is not None:
+        print("Use either --chunk-audio-dir or --chunk-duration-manifest, not both", file=sys.stderr)
+        return 1
     if args.kokoro_segment_dir and not args.kokoro_segment_dir.exists():
         print(f"Kokoro segment directory not found: {args.kokoro_segment_dir}", file=sys.stderr)
         return 1
 
     chunk_text_entries = load_chunk_text_entries(args.chunk_text_dir) if args.chunk_text_dir is not None else None
-    chunk_audio_entries = (
-        load_chunk_audio_duration_entries(args.chunk_audio_dir) if args.chunk_audio_dir is not None else None
-    )
+    if args.chunk_audio_dir is not None:
+        chunk_audio_entries = load_chunk_audio_duration_entries(args.chunk_audio_dir)
+    elif args.chunk_duration_manifest is not None:
+        chunk_audio_entries = load_chunk_duration_manifest_entries(args.chunk_duration_manifest)
+    else:
+        chunk_audio_entries = None
     chunk_audio_path_entries = load_chunk_audio_path_entries(args.chunk_audio_dir) if args.chunk_audio_dir is not None else None
     ordered_chunk_indices: list[int] | None = None
     chunk_texts: list[str] | None = None
@@ -1920,11 +2071,17 @@ def main() -> int:
 
     if chunk_text_entries is not None and chunk_audio_entries is not None:
         ordered_chunk_indices, chunk_texts, chunk_durations = match_chunk_subset(chunk_text_entries, chunk_audio_entries)
-        source_text = "".join(chunk_texts)
+        if args.text is not None:
+            source_text = source_text_for_chunk_subset(read_text_file(args.text), chunk_texts)
+        else:
+            source_text = "\n\n".join(chunk_texts)
     elif chunk_text_entries is not None:
         ordered_chunk_indices = [chunk_index for chunk_index, _ in chunk_text_entries]
         chunk_texts = [chunk_text for _, chunk_text in chunk_text_entries]
-        source_text = "".join(chunk_texts)
+        if args.text is not None:
+            source_text = source_text_for_chunk_subset(read_text_file(args.text), chunk_texts)
+        else:
+            source_text = "\n\n".join(chunk_texts)
     else:
         assert args.text is not None
         source_text = read_text_file(args.text)
@@ -1968,11 +2125,11 @@ def main() -> int:
                 "chapters": chapters,
                 "chapter_pauses": chapter_pauses,
             }
-        elif args.chunk_audio_dir is not None:
+        elif args.chunk_audio_dir is not None or args.chunk_duration_manifest is not None:
             if chunk_texts is None:
-                raise RuntimeError("--chunk-audio-dir requires --chunk-text-dir")
+                raise RuntimeError("--chunk-duration-manifest requires --chunk-text-dir")
             if chunk_durations is None or ordered_chunk_indices is None:
-                raise RuntimeError("Matched chunk timings were not prepared for --chunk-audio-dir")
+                raise RuntimeError("Matched chunk timings were not prepared for exact chunk timing input")
             if len(chunk_texts) != len(chunk_durations):
                 raise RuntimeError(
                     f"Chunk text count ({len(chunk_texts)}) does not match chunk audio count ({len(chunk_durations)})"
@@ -2031,6 +2188,7 @@ def main() -> int:
                         model_name=args.active_line_asr_model,
                         device=asr_device,
                         cache_dir=args.active_line_asr_cache_dir,
+                        workers=args.active_line_asr_workers,
                     )
                     active_line_timing_used = f"asr:{args.active_line_asr_model}"
                 except Exception as exc:
@@ -2209,7 +2367,7 @@ def main() -> int:
         if cleanup_needed:
             temp_dir.cleanup()
 
-    print(f"Created autoscroll video: {args.output}")
+    print(f"Created autoscroll video: {args.output}", file=sys.stderr if is_streaming_output(args.output) else sys.stdout)
     return 0
 
 

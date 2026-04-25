@@ -59,6 +59,12 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--temperature", type=float, default=0.9)
     parser.add_argument("--top-k", type=int, default=50)
     parser.add_argument("--top-p", type=float, default=1.0)
+    parser.add_argument(
+        "--do-sample",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable stochastic sampling during generation",
+    )
     parser.add_argument("--repetition-penalty", type=float, default=1.05)
     parser.add_argument("--non-streaming-mode", action="store_true")
     parser.add_argument("--xvec-only", action="store_true")
@@ -133,6 +139,7 @@ def main() -> None:
         "temperature": args.temperature,
         "top_k": args.top_k,
         "top_p": args.top_p,
+        "do_sample": args.do_sample,
         "repetition_penalty": args.repetition_penalty,
     }
 

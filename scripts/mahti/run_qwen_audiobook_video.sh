@@ -1,0 +1,175 @@
+#!/usr/bin/env bash
+#
+# Generic Qwen3 audiobook + active-line video runner for Mahti.
+#
+# Required:
+#   INPUT_FILE=/scratch/project_2010549/$USER/textToAudioTTS-mahti/library/Book/Book.txt
+#
+# Useful controls:
+#   TARGET_AUDIO_SECONDS=10800   # Approximate output duration; 0 renders the whole book.
+#   MAX_CHUNKS=42                # Overrides TARGET_AUDIO_SECONDS when set.
+#   FORCE=1                      # Regenerate existing chunks/audio/video.
+#   GENERATE_VIDEO=1             # Render active-line MP4 after audio succeeds.
+#   RUN_LABEL=qwen3_3h           # Output folder suffix.
+#
+# Example:
+#   INPUT_FILE=$PWD/library/PrometheusAtlas/PrometheusAtlas.txt \
+#   TARGET_AUDIO_SECONDS=10800 FORCE=1 GENERATE_VIDEO=1 \
+#   sbatch --account project_2010549 --partition gpusmall \
+#     --gres gpu:a100:1,nvme:900 --cpus-per-task 16 --time 10:00:00 \
+#     scripts/mahti/run_qwen_audiobook_video.sh
+
+set -euo pipefail
+
+if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
+    SCRIPT_DIR="${SLURM_SUBMIT_DIR}/scripts/mahti"
+else
+    SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+fi
+REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
+
+# shellcheck disable=SC1091
+source "$SCRIPT_DIR/common.sh"
+load_pytorch_module 2.9
+
+export MAHTI_ENV_ROOT="${MAHTI_ENV_ROOT:-$MAHTI_WORK_ROOT/venvs}"
+export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+export MAHTI_EXTERNAL_ROOT="${MAHTI_EXTERNAL_ROOT:-$MAHTI_WORK_ROOT/external}"
+export MAHTI_MODEL_ROOT="${MAHTI_MODEL_ROOT:-$MAHTI_WORK_ROOT/models}"
+export MAHTI_CACHE_ROOT="${MAHTI_CACHE_ROOT:-$MAHTI_WORK_ROOT/cache}"
+
+INPUT_FILE="${INPUT_FILE:-}"
+if [[ -z "$INPUT_FILE" ]]; then
+    echo "INPUT_FILE is required" >&2
+    exit 2
+fi
+if [[ ! -f "$INPUT_FILE" ]]; then
+    echo "INPUT_FILE not found: $INPUT_FILE" >&2
+    exit 2
+fi
+
+MODEL="qwen3_faster_clone"
+BOOK_STEM="${BOOK_STEM:-$(basename "${INPUT_FILE%.*}")}"
+BOOK_SLUG="${BOOK_SLUG:-$(printf '%s' "$BOOK_STEM" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/_/g; s/^_+|_+$//g')}"
+RUN_LABEL="${RUN_LABEL:-qwen3_reference_$(date -u +%Y%m%d_%H%M%S)}"
+OUTPUT_DIR="${OUTPUT_DIR:-$MAHTI_WORK_ROOT/generated/audiobooks-${BOOK_SLUG}-${RUN_LABEL}}"
+WORK_DIR="${WORK_DIR:-$OUTPUT_DIR}"
+CHUNK_SIZE="${CHUNK_SIZE:-4500}"
+MIN_CHUNK_SIZE="${MIN_CHUNK_SIZE:-200}"
+CHUNK_WORKERS="${CHUNK_WORKERS:-16}"
+TARGET_AUDIO_SECONDS="${TARGET_AUDIO_SECONDS:-10800}"
+QWEN_WORDS_PER_SECOND="${QWEN_WORDS_PER_SECOND:-4.62}"
+MAX_CHUNKS="${MAX_CHUNKS:-}"
+FORCE="${FORCE:-0}"
+AUDIT_CHUNKS="${AUDIT_CHUNKS:-1}"
+AUDIT_ASR_DEVICE="${AUDIT_ASR_DEVICE:-cuda}"
+AUDIT_ASR_MODEL="${AUDIT_ASR_MODEL:-small.en}"
+AUDIT_WORKERS="${AUDIT_WORKERS:-auto}"
+GENERATE_VIDEO="${GENERATE_VIDEO:-1}"
+VIDEO_ASR_DEVICE="${VIDEO_ASR_DEVICE:-cuda}"
+VIDEO_ASR_MODEL="${VIDEO_ASR_MODEL:-small.en}"
+VIDEO_ASR_WORKERS="${VIDEO_ASR_WORKERS:-auto}"
+VIDEO_CODEC="${VIDEO_CODEC:-libx264}"
+VIDEO_PRESET="${VIDEO_PRESET:-veryfast}"
+VIDEO_CRF="${VIDEO_CRF:-18}"
+REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.wav}"
+REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.transcript.txt}"
+
+if [[ ! -f "$REFERENCE_AUDIO" ]]; then
+    echo "Reference audio not found: $REFERENCE_AUDIO" >&2
+    exit 2
+fi
+if [[ ! -f "$REFERENCE_TEXT_FILE" ]]; then
+    echo "Reference transcript not found: $REFERENCE_TEXT_FILE" >&2
+    exit 2
+fi
+
+mkdir -p "$OUTPUT_DIR" "$WORK_DIR"
+
+base_args=(
+    --input "$INPUT_FILE"
+    --models "$MODEL"
+    --output-dir "$OUTPUT_DIR"
+    --work-dir "$WORK_DIR"
+    --reference-audio "$REFERENCE_AUDIO"
+    --reference-text-file "$REFERENCE_TEXT_FILE"
+    --chunk-size "$CHUNK_SIZE"
+    --min-chunk-size "$MIN_CHUNK_SIZE"
+    --chunk-workers "$CHUNK_WORKERS"
+)
+
+if [[ "$AUDIT_CHUNKS" == "1" ]]; then
+    base_args+=(
+        --audit-chunks
+        --audit-asr-model "$AUDIT_ASR_MODEL"
+        --audit-asr-device "$AUDIT_ASR_DEVICE"
+        --audit-workers "$AUDIT_WORKERS"
+    )
+else
+    base_args+=(--no-audit-chunks)
+fi
+
+if [[ -z "$MAX_CHUNKS" && "$TARGET_AUDIO_SECONDS" != "0" ]]; then
+    python "$REPO_ROOT/scripts/build_chunked_audiobook.py" "${base_args[@]}" --dry-run --no-audit-chunks
+    manifest_path="$WORK_DIR/$BOOK_STEM/chunks/${BOOK_STEM}_manifest.json"
+    MAX_CHUNKS="$(
+        python - "$manifest_path" "$TARGET_AUDIO_SECONDS" "$QWEN_WORDS_PER_SECOND" <<'PY'
+import json
+import math
+import sys
+from pathlib import Path
+
+manifest = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+target_seconds = float(sys.argv[2])
+words_per_second = float(sys.argv[3])
+target_words = max(1, int(math.ceil(target_seconds * words_per_second)))
+running_words = 0
+selected = 0
+for item in manifest["chunks"]:
+    running_words += int(item["word_count"])
+    selected += 1
+    if running_words >= target_words:
+        break
+print(selected)
+PY
+    )"
+    echo "[qwen-audiobook] selected MAX_CHUNKS=$MAX_CHUNKS for target ${TARGET_AUDIO_SECONDS}s"
+fi
+
+render_args=("${base_args[@]}")
+if [[ "$FORCE" == "1" ]]; then
+    render_args+=(--force)
+fi
+if [[ -n "$MAX_CHUNKS" && "$MAX_CHUNKS" != "all" ]]; then
+    render_args+=(--max-chunks "$MAX_CHUNKS")
+fi
+
+python "$REPO_ROOT/scripts/build_chunked_audiobook.py" "${render_args[@]}"
+
+SUMMARY_PATH="$WORK_DIR/$BOOK_STEM/audiobook_summary.json"
+AUDIO_OUTPUT="$OUTPUT_DIR/${BOOK_STEM}_${MODEL}.wav"
+VIDEO_OUTPUT="${VIDEO_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_active_line.mp4}"
+TIMING_OUTPUT="${TIMING_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_active_line.timing.json}"
+
+if [[ "$GENERATE_VIDEO" == "1" ]]; then
+    bash "$SCRIPT_DIR/run_audiobook_video.sh" \
+        --summary "$SUMMARY_PATH" \
+        --model "$MODEL" \
+        --output "$VIDEO_OUTPUT" \
+        --timing-output "$TIMING_OUTPUT" \
+        --show-active-line \
+        --active-line-timing asr \
+        --active-line-asr-model "$VIDEO_ASR_MODEL" \
+        --active-line-asr-device "$VIDEO_ASR_DEVICE" \
+        --active-line-asr-workers "$VIDEO_ASR_WORKERS" \
+        --video-codec "$VIDEO_CODEC" \
+        --video-preset "$VIDEO_PRESET" \
+        --video-crf "$VIDEO_CRF"
+fi
+
+echo "[qwen-audiobook] summary: $SUMMARY_PATH"
+echo "[qwen-audiobook] audio: $AUDIO_OUTPUT"
+if [[ "$GENERATE_VIDEO" == "1" ]]; then
+    echo "[qwen-audiobook] video: $VIDEO_OUTPUT"
+    echo "[qwen-audiobook] video timing: $TIMING_OUTPUT"
+fi

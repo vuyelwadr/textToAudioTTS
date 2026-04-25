@@ -37,7 +37,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--video-codec", default="auto")
     parser.add_argument("--video-crf", type=int, default=18)
     parser.add_argument("--video-preset", default="auto")
-    parser.add_argument("--font", default="Georgia")
+    parser.add_argument("--font", default="auto")
     parser.add_argument("--paragraph-size", type=int, default=56)
     parser.add_argument("--heading-size", type=int, default=88)
     parser.add_argument("--focus-line-ratio", type=float, default=0.62)
@@ -55,6 +55,7 @@ def parse_args() -> argparse.Namespace:
         default="auto",
     )
     parser.add_argument("--active-line-asr-cache-dir", type=Path)
+    parser.add_argument("--active-line-asr-workers", default="auto")
     return parser.parse_args()
 
 
@@ -69,8 +70,20 @@ def resolve_from_summary(summary_path: Path, model_name: str) -> tuple[Path | No
         available = ", ".join(item.get("model", "<unknown>") for item in summary.get("models", []))
         raise RuntimeError(f"Model {model_name!r} not found in {summary_path}. Available: {available}")
 
+    blocking_chunk_indices = model_entry.get("blocking_chunk_indices") or []
+    if blocking_chunk_indices:
+        raise RuntimeError(
+            f"Refusing to render video for {model_name}: chunk audit reported blocking chunks "
+            f"{', '.join(str(index) for index in blocking_chunk_indices[:20])}"
+        )
+
     chunk_manifest = summary.get("chunk_manifest")
     chunk_text_dir = Path(chunk_manifest).parent if chunk_manifest else None
+    corrected_chunk_text_dir = model_entry.get("corrected_chunk_text_dir")
+    if corrected_chunk_text_dir:
+        corrected_path = Path(corrected_chunk_text_dir)
+        if corrected_path.exists():
+            chunk_text_dir = corrected_path
 
     chunk_outputs = [Path(item) for item in model_entry.get("chunk_outputs", [])]
     chunk_audio_dir = chunk_outputs[0].parent if chunk_outputs else None
@@ -131,11 +144,12 @@ def build_command(
         str(args.focus_line_ratio),
     ]
 
+    if text_path is not None and text_path.exists():
+        command.extend(["--text", str(text_path)])
+
     if chunk_text_dir is not None and chunk_text_dir.exists():
         command.extend(["--chunk-text-dir", str(chunk_text_dir)])
-    elif text_path is not None and text_path.exists():
-        command.extend(["--text", str(text_path)])
-    else:
+    elif text_path is None or not text_path.exists():
         raise RuntimeError("No usable text source was found for video generation")
 
     if chunk_audio_dir is not None and chunk_audio_dir.exists():
@@ -146,6 +160,7 @@ def build_command(
         command.extend(["--active-line-timing", args.active_line_timing])
         command.extend(["--active-line-asr-model", args.active_line_asr_model])
         command.extend(["--active-line-asr-device", args.active_line_asr_device])
+        command.extend(["--active-line-asr-workers", args.active_line_asr_workers])
         if args.active_line_asr_cache_dir is not None:
             command.extend(["--active-line-asr-cache-dir", str(args.active_line_asr_cache_dir)])
 
@@ -220,6 +235,7 @@ def main() -> int:
         "active_line_timing": args.active_line_timing if args.show_active_line else None,
         "active_line_asr_model": args.active_line_asr_model if args.show_active_line else None,
         "active_line_asr_device": args.active_line_asr_device if args.show_active_line else None,
+        "active_line_asr_workers": args.active_line_asr_workers if args.show_active_line else None,
         "active_line_asr_cache_dir": str(args.active_line_asr_cache_dir) if args.active_line_asr_cache_dir else None,
         "command": command,
     }

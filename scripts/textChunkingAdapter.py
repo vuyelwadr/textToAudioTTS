@@ -235,7 +235,13 @@ class WebTTSChunker:
 
         return chunks
 
-    def save_chunks(self, chunks: List[Dict], prefix: str = "indaba") -> str:
+    def save_chunks(
+        self,
+        chunks: List[Dict],
+        prefix: str = "indaba",
+        source_file: str | None = None,
+        source_text_sha256: str | None = None,
+    ) -> str:
         """
         Save chunks to files and create manifest
 
@@ -267,7 +273,8 @@ class WebTTSChunker:
                 "min_chunk_size": self.min_chunk_size,
                 "created_at": datetime.now().isoformat(),
                 "prefix": prefix,
-                "source_file": "indaba1.1.txt",
+                "source_file": source_file or "unknown",
+                "source_text_sha256": source_text_sha256 or "unknown",
             },
             "chunks": [],
         }
@@ -376,6 +383,7 @@ class WebTTSChunker:
         # Read input file
         with open(input_file, "r", encoding="utf-8") as f:
             text = f.read()
+        source_text_sha256 = hashlib.sha256(text.encode("utf-8")).hexdigest()
 
         print(f"Read {len(text)} characters from {input_file}")
 
@@ -383,7 +391,12 @@ class WebTTSChunker:
         chunks = self.chunk_text_optimized(text)
 
         # Save chunks and manifest
-        manifest_path = self.save_chunks(chunks, prefix)
+        manifest_path = self.save_chunks(
+            chunks,
+            prefix,
+            source_file=Path(input_file).name,
+            source_text_sha256=source_text_sha256,
+        )
 
         # Create processing plan
         processing_plan = self.create_processing_plan(manifest_path, num_workers)

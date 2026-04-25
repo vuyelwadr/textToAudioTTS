@@ -181,6 +181,8 @@ def spawn_multi_gpu_workers(
             args.language,
             "--max-new-tokens",
             str(args.max_new_tokens),
+            "--max-seq-len",
+            str(args.max_seq_len),
             "--temperature",
             str(args.temperature),
             "--top-k",
@@ -214,6 +216,7 @@ def spawn_multi_gpu_workers(
             cmd.extend(["--reference-text-file", str(args.reference_text_file)])
         if args.xvec_only:
             cmd.append("--xvec-only")
+        cmd.append("--do-sample" if args.do_sample else "--no-do-sample")
         if args.non_streaming_mode:
             cmd.append("--non-streaming-mode")
         if args.resume:
@@ -259,6 +262,7 @@ def spawn_workers(
     visible_devices = resolve_visible_cuda_devices()
     if (
         args.worker_manifest is None
+        and args.workers != "1"
         and len(visible_devices) > 1
         and len(pending_files) > 1
     ):
@@ -283,9 +287,11 @@ def spawn_workers(
             speaker=args.speaker,
             use_xvec=args.xvec_only,
             max_new_tokens=args.max_new_tokens,
+            max_seq_len=args.max_seq_len,
             temperature=args.temperature,
             top_k=args.top_k,
             top_p=args.top_p,
+            do_sample=args.do_sample,
             repetition_penalty=args.repetition_penalty,
             non_streaming_mode=args.non_streaming_mode,
             reference_audio=args.reference_audio,
@@ -341,6 +347,8 @@ def spawn_workers(
             args.language,
             "--max-new-tokens",
             str(args.max_new_tokens),
+            "--max-seq-len",
+            str(args.max_seq_len),
             "--temperature",
             str(args.temperature),
             "--top-k",
@@ -374,6 +382,7 @@ def spawn_workers(
             cmd.extend(["--reference-text-file", str(args.reference_text_file)])
         if args.xvec_only:
             cmd.append("--xvec-only")
+        cmd.append("--do-sample" if args.do_sample else "--no-do-sample")
         if args.non_streaming_mode:
             cmd.append("--non-streaming-mode")
         if args.resume:
@@ -419,9 +428,11 @@ def process_chunk_batch(
     speaker: str | None,
     use_xvec: bool,
     max_new_tokens: int,
+    max_seq_len: int,
     temperature: float,
     top_k: int,
     top_p: float,
+    do_sample: bool,
     repetition_penalty: float,
     non_streaming_mode: bool,
     reference_audio: Path | None,
@@ -447,6 +458,7 @@ def process_chunk_batch(
     print(f"[{label}] Loading Qwen3-TTS model from: {model_path}")
     print(f"[{label}] Generation mode: {generation_mode}")
     print(f"[{label}] X-Vector only: {use_xvec}")
+    print(f"[{label}] Sampling enabled: {do_sample}")
     print(f"[{label}] dtype: {resolved_dtype}")
     print(f"[{label}] attn_implementation: {attn_implementation}")
     model = FasterQwen3TTS.from_pretrained(
@@ -454,7 +466,7 @@ def process_chunk_batch(
         device="cuda",
         dtype=resolved_dtype,
         attn_implementation=attn_implementation,
-        max_seq_len=2048,
+        max_seq_len=max_seq_len,
     )
 
     reference_audio_path = str(reference_audio or resolve_default_reference_audio())
@@ -502,6 +514,7 @@ def process_chunk_batch(
                 "temperature": temperature,
                 "top_k": top_k,
                 "top_p": top_p,
+                "do_sample": do_sample,
                 "repetition_penalty": repetition_penalty,
                 "non_streaming_mode": non_streaming_mode,
             }
@@ -629,10 +642,22 @@ def parse_args() -> argparse.Namespace:
         help="Maximum new tokens to generate",
     )
     parser.add_argument(
+        "--max-seq-len",
+        type=int,
+        default=2048,
+        help="Static cache sequence budget for the Faster Qwen talker graph",
+    )
+    parser.add_argument(
         "--temperature", type=float, default=0.88, help="Sampling temperature"
     )
     parser.add_argument("--top-k", type=int, default=55, help="Top-k sampling")
     parser.add_argument("--top-p", type=float, default=1.0, help="Top-p sampling")
+    parser.add_argument(
+        "--do-sample",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Enable stochastic sampling during generation",
+    )
     parser.add_argument(
         "--repetition-penalty", type=float, default=1.05, help="Repetition penalty"
     )

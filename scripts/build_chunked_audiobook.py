@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor, as_completed
+import hashlib
 import json
 import os
 import shlex
@@ -56,8 +57,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         runner_args=(
             "--generation-mode",
             "clone",
-            "--no-do-sample",
-            "--non-streaming-mode",
+            "--xvec-only",
             "--attn-implementation",
             "sdpa",
             "--temperature",
@@ -69,8 +69,7 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         batch_runner_args=(
             "--generation-mode",
             "clone",
-            "--no-do-sample",
-            "--non-streaming-mode",
+            "--xvec-only",
             "--attn-implementation",
             "sdpa",
             "--temperature",
@@ -105,10 +104,8 @@ MODEL_SPECS: dict[str, ModelSpec] = {
             "1.7",
             "--ddpm-steps",
             "8",
-            "--dtype",
-            "fp32",
             "--workers",
-            "1",
+            "auto",
         ),
     ),
 }
@@ -226,9 +223,8 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--audit-workers",
-        type=int,
-        default=1,
-        help="Parallel worker count for chunk alignment audit",
+        default="auto",
+        help="Parallel worker count for chunk alignment audit, or 'auto'",
     )
     return parser.parse_args()
 
@@ -236,6 +232,10 @@ def parse_args() -> argparse.Namespace:
 def ensure_path(path: Path, label: str) -> None:
     if not path.exists():
         raise FileNotFoundError(f"{label} not found: {path}")
+
+
+def compute_source_text_sha256(input_path: Path) -> str:
+    return hashlib.sha256(input_path.read_bytes()).hexdigest()
 
 
 def audiobook_output_path(output_dir: Path, audiobook_stem: str, model_name: str) -> Path:
@@ -293,6 +293,7 @@ def load_chunk_manifest(
 
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     metadata = manifest.get("metadata", {})
+    source_text_sha256 = compute_source_text_sha256(input_path)
     if metadata.get("max_chunk_size") != chunk_size:
         raise FileNotFoundError(
             f"Chunk manifest max_chunk_size={metadata.get('max_chunk_size')} does not match requested {chunk_size}"
@@ -300,6 +301,14 @@ def load_chunk_manifest(
     if metadata.get("min_chunk_size") != min_chunk_size:
         raise FileNotFoundError(
             f"Chunk manifest min_chunk_size={metadata.get('min_chunk_size')} does not match requested {min_chunk_size}"
+        )
+    if metadata.get("source_file") != input_path.name:
+        raise FileNotFoundError(
+            f"Chunk manifest source_file={metadata.get('source_file')} does not match requested {input_path.name}"
+        )
+    if metadata.get("source_text_sha256") != source_text_sha256:
+        raise FileNotFoundError(
+            "Chunk manifest source_text_sha256 does not match the requested input file"
         )
     chunks = sorted(manifest["chunks"], key=lambda chunk: int(chunk["chunk_id"]))
     chunk_files = [chunk_root / chunk["filename"] for chunk in chunks]
@@ -461,6 +470,7 @@ def write_model_script(
     reference_audio: Path,
     reference_text_file: Path | None,
     force: bool,
+    restrict_to_chunk_subset: bool,
 ) -> tuple[Path, list[Path]]:
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
@@ -528,22 +538,16 @@ def write_model_script(
     )
     lines.extend(f"  {shlex.quote(str(path))}" for path in chunk_outputs)
     if batch_mode:
-        worker_manifest_path.write_text(
-            json.dumps([str(path) for path in chunk_files], indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
         lines.extend(
             [
                 ")",
                 f"input_dir={shlex.quote(str(chunk_root))}",
                 f"output_dir={shlex.quote(str(chunk_audio_dir))}",
-                f"worker_manifest={shlex.quote(str(worker_manifest_path))}",
                 'if [[ "$force_flag" -eq 1 ]]; then',
                 '  rm -f "${chunk_outputs[@]}"',
                 "fi",
                 'echo "[run] batch: $(basename "$runner_script")"',
-                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" --prefix "chunk_" --log-dir "$logs_dir" --worker-manifest "$worker_manifest" "${runner_args[@]}" >"$model_run_log" 2>&1',
-                'for chunk_output in "${chunk_outputs[@]}"; do',
+            'for chunk_output in "${chunk_outputs[@]}"; do',
                 '  if [[ ! -s "$chunk_output" ]]; then',
                 '    echo "[error] missing chunk output: $chunk_output"',
                 "    exit 1",
@@ -551,6 +555,25 @@ def write_model_script(
                 "done",
             ]
         )
+        if restrict_to_chunk_subset:
+            worker_manifest_path.write_text(
+                json.dumps([str(path) for path in chunk_files], indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+            manifest_line = f"worker_manifest={shlex.quote(str(worker_manifest_path))}"
+            run_line = (
+                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" '
+                '--prefix "chunk_" --log-dir "$logs_dir" --worker-manifest "$worker_manifest" '
+                '"${runner_args[@]}" >"$model_run_log" 2>&1'
+            )
+            lines.insert(lines.index('if [[ "$force_flag" -eq 1 ]]; then'), manifest_line)
+            lines.insert(lines.index('for chunk_output in "${chunk_outputs[@]}"; do'), run_line)
+        else:
+            run_line = (
+                'python -u "$runner_script" --input-dir "$input_dir" --output-dir "$output_dir" '
+                '--prefix "chunk_" --log-dir "$logs_dir" "${runner_args[@]}" >"$model_run_log" 2>&1'
+            )
+            lines.insert(lines.index('for chunk_output in "${chunk_outputs[@]}"; do'), run_line)
     else:
         lines.extend(
             [
@@ -634,6 +657,7 @@ def render_model(
     reference_text_file: Path | None,
     force: bool,
     dry_run: bool,
+    restrict_batch_to_manifest_subset: bool,
     audit_chunks: bool,
     audit_asr_model: str,
     audit_asr_device: str,
@@ -669,6 +693,7 @@ def render_model(
         reference_audio=reference_audio,
         reference_text_file=reference_text_file,
         force=force,
+        restrict_to_chunk_subset=restrict_batch_to_manifest_subset,
     )
 
     if dry_run:
@@ -883,6 +908,7 @@ def main() -> int:
                     reference_text_file=args.reference_text_file,
                     force=args.force,
                     dry_run=args.dry_run,
+                    restrict_batch_to_manifest_subset=args.max_chunks is not None,
                     audit_chunks=args.audit_chunks,
                     audit_asr_model=args.audit_asr_model,
                     audit_asr_device=args.audit_asr_device,
@@ -922,6 +948,7 @@ def main() -> int:
                 reference_text_file=args.reference_text_file,
                 force=args.force,
                 dry_run=args.dry_run,
+                restrict_batch_to_manifest_subset=args.max_chunks is not None,
                 audit_chunks=args.audit_chunks,
                 audit_asr_model=args.audit_asr_model,
                 audit_asr_device=args.audit_asr_device,
