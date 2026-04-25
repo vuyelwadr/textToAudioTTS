@@ -1343,12 +1343,17 @@ DEFAULT_FONT_PATH_CANDIDATES = (
     Path("/usr/share/fonts/truetype/msttcorefonts/georgia.ttf"),
     Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
     Path("/usr/share/fonts/dejavu/DejaVuSerif.ttf"),
+    Path("/usr/share/fonts/urw-base35/NimbusRoman-Regular.otf"),
+    Path("/usr/share/fonts/urw-base35/P052-Roman.otf"),
+    Path("/usr/share/fonts/urw-base35/C059-Roman.otf"),
 )
 
 DEFAULT_FONT_NAME_CANDIDATES = (
     "Georgia",
     "Times New Roman",
     "DejaVu Serif",
+    "Nimbus Roman",
+    "NimbusRoman-Regular.otf",
     "DejaVuSerif.ttf",
 )
 
