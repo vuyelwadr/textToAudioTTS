@@ -8,6 +8,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import os
+import re
 import shlex
 import subprocess
 import wave
@@ -110,6 +111,11 @@ MODEL_SPECS: dict[str, ModelSpec] = {
     ),
 }
 MIN_VALID_WAV_BYTES = 1000
+CHAPTER_HEADING_PATTERN = re.compile(r"^\s*CHAPTER\s+[IVXLCDM]+\s*$", re.IGNORECASE)
+PRECHAPTER_NOTE_LINE_PATTERN = re.compile(r"^\s*\d{3,4}\s+")
+DEFAULT_PRECHAPTER_NOTE_LOOKBACK = 260
+DEFAULT_PRECHAPTER_NOTE_MIN_LINES = 100
+DEFAULT_PRECHAPTER_NOTE_MIN_RATIO = 0.55
 
 
 def parse_args() -> argparse.Namespace:
@@ -226,6 +232,33 @@ def parse_args() -> argparse.Namespace:
         default="auto",
         help="Parallel worker count for chunk alignment audit, or 'auto'",
     )
+    parser.add_argument(
+        "--sanitize-prechapter-note-blocks",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "Strip large citation/endnote blocks that appear immediately before chapter headings "
+            "before chunking the audiobook input."
+        ),
+    )
+    parser.add_argument(
+        "--sanitize-prechapter-note-lookback",
+        type=int,
+        default=DEFAULT_PRECHAPTER_NOTE_LOOKBACK,
+        help="Maximum number of lines to inspect before each chapter heading when stripping note blocks.",
+    )
+    parser.add_argument(
+        "--sanitize-prechapter-note-min-lines",
+        type=int,
+        default=DEFAULT_PRECHAPTER_NOTE_MIN_LINES,
+        help="Minimum count of numbered note lines required before a pre-chapter note block is stripped.",
+    )
+    parser.add_argument(
+        "--sanitize-prechapter-note-min-ratio",
+        type=float,
+        default=DEFAULT_PRECHAPTER_NOTE_MIN_RATIO,
+        help="Minimum numbered-note-line ratio required before a pre-chapter block is stripped.",
+    )
     return parser.parse_args()
 
 
@@ -248,6 +281,118 @@ def ensure_audit_dependencies_available() -> None:
 
 def compute_source_text_sha256(input_path: Path) -> str:
     return hashlib.sha256(input_path.read_bytes()).hexdigest()
+
+
+def sanitize_prechapter_note_blocks(
+    text: str,
+    *,
+    max_lookback: int,
+    min_note_lines: int,
+    min_note_ratio: float,
+) -> tuple[str, list[dict[str, object]]]:
+    lines = text.splitlines()
+    if not lines:
+        return text, []
+
+    keep_line = [True] * len(lines)
+    removed_blocks: list[dict[str, object]] = []
+    chapter_indices = [index for index, line in enumerate(lines) if CHAPTER_HEADING_PATTERN.match(line)]
+    previous_chapter_index = -1
+
+    for chapter_index in chapter_indices:
+        search_start = max(previous_chapter_index + 1, chapter_index - max_lookback)
+        candidate_start: int | None = None
+        candidate_nonblank_count = 0
+        candidate_note_line_count = 0
+
+        for start_index in range(search_start, chapter_index):
+            if not PRECHAPTER_NOTE_LINE_PATTERN.match(lines[start_index]):
+                continue
+            segment = lines[start_index:chapter_index]
+            nonblank_lines = [line for line in segment if line.strip()]
+            if not nonblank_lines:
+                continue
+            note_line_count = sum(
+                1 for line in nonblank_lines if PRECHAPTER_NOTE_LINE_PATTERN.match(line)
+            )
+            if note_line_count < min_note_lines:
+                continue
+            note_line_ratio = note_line_count / len(nonblank_lines)
+            if note_line_ratio < min_note_ratio:
+                continue
+            candidate_start = start_index
+            candidate_nonblank_count = len(nonblank_lines)
+            candidate_note_line_count = note_line_count
+            break
+
+        if candidate_start is not None:
+            for line_index in range(candidate_start, chapter_index):
+                keep_line[line_index] = False
+            removed_blocks.append(
+                {
+                    "start_line": candidate_start + 1,
+                    "end_line": chapter_index,
+                    "removed_line_count": chapter_index - candidate_start,
+                    "chapter_line": chapter_index + 1,
+                    "chapter_heading": lines[chapter_index].strip(),
+                    "note_line_count": candidate_note_line_count,
+                    "nonblank_line_count": candidate_nonblank_count,
+                    "note_line_ratio": round(candidate_note_line_count / candidate_nonblank_count, 4),
+                    "excerpt": lines[candidate_start].strip()[:160],
+                }
+            )
+
+        previous_chapter_index = chapter_index
+
+    if not removed_blocks:
+        return text, []
+
+    sanitized_lines: list[str] = []
+    for line, keep in zip(lines, keep_line):
+        if not keep:
+            continue
+        if CHAPTER_HEADING_PATTERN.match(line) and sanitized_lines and sanitized_lines[-1].strip():
+            sanitized_lines.append("")
+        sanitized_lines.append(line)
+
+    sanitized_text = "\n".join(sanitized_lines)
+    if text.endswith("\n"):
+        sanitized_text += "\n"
+    return sanitized_text, removed_blocks
+
+
+def prepare_input_text(
+    input_path: Path,
+    work_dir: Path,
+    *,
+    sanitize_prechapter_note_blocks_enabled: bool,
+    sanitize_prechapter_note_lookback: int,
+    sanitize_prechapter_note_min_lines: int,
+    sanitize_prechapter_note_min_ratio: float,
+) -> tuple[Path, dict[str, object]]:
+    if not sanitize_prechapter_note_blocks_enabled:
+        return input_path, {"enabled": False, "changed": False, "removed_blocks": []}
+
+    original_text = input_path.read_text(encoding="utf-8")
+    sanitized_text, removed_blocks = sanitize_prechapter_note_blocks(
+        original_text,
+        max_lookback=sanitize_prechapter_note_lookback,
+        min_note_lines=sanitize_prechapter_note_min_lines,
+        min_note_ratio=sanitize_prechapter_note_min_ratio,
+    )
+    if not removed_blocks:
+        return input_path, {"enabled": True, "changed": False, "removed_blocks": []}
+
+    prepared_dir = work_dir / "_prepared_input"
+    prepared_dir.mkdir(parents=True, exist_ok=True)
+    prepared_path = prepared_dir / input_path.name
+    prepared_path.write_text(sanitized_text, encoding="utf-8")
+    return prepared_path, {
+        "enabled": True,
+        "changed": True,
+        "prepared_input": str(prepared_path),
+        "removed_blocks": removed_blocks,
+    }
 
 
 def audiobook_output_path(output_dir: Path, audiobook_stem: str, model_name: str) -> Path:
@@ -845,6 +990,21 @@ def main() -> int:
     work_dir = args.work_dir / audiobook_stem
     output_dir.mkdir(parents=True, exist_ok=True)
     work_dir.mkdir(parents=True, exist_ok=True)
+    effective_input_path, input_sanitization = prepare_input_text(
+        args.input,
+        work_dir,
+        sanitize_prechapter_note_blocks_enabled=args.sanitize_prechapter_note_blocks,
+        sanitize_prechapter_note_lookback=args.sanitize_prechapter_note_lookback,
+        sanitize_prechapter_note_min_lines=args.sanitize_prechapter_note_min_lines,
+        sanitize_prechapter_note_min_ratio=args.sanitize_prechapter_note_min_ratio,
+    )
+    if input_sanitization.get("changed"):
+        removed_blocks = input_sanitization["removed_blocks"]
+        print(
+            "Prepared sanitized input: "
+            f"{effective_input_path} "
+            f"({len(removed_blocks)} pre-chapter note block(s) removed)"
+        )
 
     chunk_root = work_dir / "chunks"
     if args.force and chunk_root.exists():
@@ -855,7 +1015,7 @@ def main() -> int:
     if not args.force:
         try:
             manifest_path, plan_path, chunk_files, manifest = load_chunk_manifest(
-                args.input,
+                effective_input_path,
                 chunk_root,
                 chunk_size=args.chunk_size,
                 min_chunk_size=args.min_chunk_size,
@@ -863,7 +1023,7 @@ def main() -> int:
             print(f"Reusing existing chunk manifest: {manifest_path}")
         except FileNotFoundError:
             manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
-                args.input,
+                effective_input_path,
                 chunk_root,
                 chunk_size=args.chunk_size,
                 min_chunk_size=args.min_chunk_size,
@@ -871,7 +1031,7 @@ def main() -> int:
             )
     else:
         manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
-            args.input,
+            effective_input_path,
             chunk_root,
             chunk_size=args.chunk_size,
             min_chunk_size=args.min_chunk_size,
@@ -998,6 +1158,8 @@ def main() -> int:
 
     summary = {
         "input": str(args.input),
+        "effective_input": str(effective_input_path),
+        "input_sanitization": input_sanitization,
         "chunk_manifest": str(manifest_path),
         "chunk_plan": str(plan_path),
         "chunk_count": total_chunk_count,
