@@ -614,6 +614,10 @@ def is_heading_block(text: str) -> bool:
         return True
     if re.match(r"^(chapter|part|section)\b", stripped, re.IGNORECASE):
         return True
+    if re.search(r"\bWAR IS PEACE\b|\bFREEDOM IS SLAVERY\b|\bIGNORANCE IS STRENGTH\b", stripped):
+        return False
+    if re.match(r"^(DOWN WITH BIG BROTHER|BIG BROTHER IS WATCHING YOU)\b", stripped, re.IGNORECASE):
+        return False
     words = stripped.split()
     return len(words) <= 10 and stripped.upper() == stripped and any(char.isalpha() for char in stripped)
 
@@ -2140,20 +2144,32 @@ def main() -> int:
                     f"Chunk text count ({len(chunk_texts)}) does not match chunk audio count ({len(chunk_durations)})"
                 )
             chunk_spans = locate_chunk_spans(normalize_text(source_text), chunk_texts)
+            chapter_end_hold = args.chapter_end_hold if args.chunk_audio_dir is not None else 0.0
+            chapter_transition = args.chapter_transition if args.chunk_audio_dir is not None else 0.0
+            chapter_start_hold = args.chapter_start_hold if args.chunk_audio_dir is not None else 0.0
             chunk_timings, chapter_pauses, duration = build_chunk_timeline(
                 ordered_chunk_indices,
                 chunk_spans,
                 chunk_durations,
                 chapters,
-                0.0,
-                0.0,
-                0.0,
+                chapter_end_hold,
+                chapter_transition,
+                chapter_start_hold,
             )
+            segment_groups: dict[int, list[Path]] = {}
+            if chunk_audio_path_entries is not None:
+                chunk_audio_path_map = dict(chunk_audio_path_entries)
+                segment_groups = {
+                    chunk_index: [chunk_audio_path_map[chunk_index]]
+                    for chunk_index in ordered_chunk_indices
+                    if chunk_index in chunk_audio_path_map
+                }
             exact_timing_payload = {
+                "segment_groups": segment_groups,
                 "chunk_spans": chunk_spans,
                 "chunk_timings": chunk_timings,
                 "chapters": chapters,
-                "chapter_pauses": [],
+                "chapter_pauses": chapter_pauses,
             }
         else:
             duration = probe_audio_duration(args.audio)

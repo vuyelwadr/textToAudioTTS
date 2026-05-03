@@ -167,18 +167,28 @@ JOB_NAME="tts-video-${CLUSTER}"
 
 printf 'submitting audiobook video on %s (%s, %s, %s, %s)\n' "$CLUSTER" "$PARTITION" "$TIME" "$CPUS" "$GRES" >&2
 
-exec sbatch \
-    --account "$ACCOUNT" \
-    --job-name "$JOB_NAME" \
-    --partition "$PARTITION" \
-    --time "$TIME" \
-    --ntasks 1 \
-    --cpus-per-task "$CPUS" \
-    --gres "$GRES" \
-    "${SBATCH_MEM_ARGS[@]}" \
-    --output "$SLURM_LOG_DIR/%x-%j.out" \
-    --error "$SLURM_LOG_DIR/%x-%j.out" \
-    --chdir "$REPO_ROOT" \
-    --export "ALL,CSC_CLUSTER_NAME=$CLUSTER,CSC_PROJECT=$ACCOUNT" \
-    "$SCRIPT_DIR/run_audiobook_video.sh" \
+SBATCH_CMD=(
+    sbatch
+    --account "$ACCOUNT"
+    --job-name "$JOB_NAME"
+    --partition "$PARTITION"
+    --time "$TIME"
+    --ntasks 1
+    --cpus-per-task "$CPUS"
+    --gres "$GRES"
+)
+
+if [[ ${#SBATCH_MEM_ARGS[@]} -gt 0 ]]; then
+    SBATCH_CMD+=("${SBATCH_MEM_ARGS[@]}")
+fi
+
+SBATCH_CMD+=(
+    --output "$SLURM_LOG_DIR/%x-%j.out"
+    --error "$SLURM_LOG_DIR/%x-%j.out"
+    --chdir "$REPO_ROOT"
+    --export "ALL,CSC_CLUSTER_NAME=$CLUSTER,CSC_PROJECT=$ACCOUNT"
+    "$SCRIPT_DIR/run_audiobook_video.sh"
     "${RUNNER_ARGS[@]}"
+)
+
+exec "${SBATCH_CMD[@]}"

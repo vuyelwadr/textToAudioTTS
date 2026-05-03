@@ -176,7 +176,47 @@ def build_paper_background_image(width: int, height: int, seed: int) -> Image.Im
     return Image.frombytes("RGB", (width, height), bytes(pixels)).convert("RGBA")
 
 
+DEFAULT_FONT_PATH_CANDIDATES = (
+    Path("/System/Library/Fonts/Supplemental/Georgia.ttf"),
+    Path("/Library/Fonts/Georgia.ttf"),
+    Path.home() / "Library" / "Fonts" / "Georgia.ttf",
+    Path("/usr/share/fonts/truetype/msttcorefonts/Georgia.ttf"),
+    Path("/usr/share/fonts/truetype/msttcorefonts/georgia.ttf"),
+    Path("/usr/share/fonts/truetype/dejavu/DejaVuSerif.ttf"),
+    Path("/usr/share/fonts/dejavu/DejaVuSerif.ttf"),
+)
+
+DEFAULT_FONT_NAME_CANDIDATES = (
+    "Georgia",
+    "Times New Roman",
+    "DejaVu Serif",
+    "DejaVuSerif.ttf",
+)
+
+
+def choose_default_font_argument() -> str:
+    for candidate in DEFAULT_FONT_PATH_CANDIDATES:
+        if candidate.exists():
+            return str(candidate)
+
+    for candidate_name in DEFAULT_FONT_NAME_CANDIDATES:
+        try:
+            ImageFont.truetype(candidate_name, 72)
+            return candidate_name
+        except OSError:
+            continue
+
+    tried = ", ".join([str(path) for path in DEFAULT_FONT_PATH_CANDIDATES] + list(DEFAULT_FONT_NAME_CANDIDATES))
+    raise RuntimeError(f"Unable to find a default scalable serif font. Tried: {tried}")
+
+
 def resolve_font(font_name: str, font_size: int) -> ImageFont.ImageFont:
+    requested_font_name = font_name.strip()
+    allow_default_family_fallback = requested_font_name.lower() in {"", "auto", "default"}
+    if allow_default_family_fallback:
+        font_name = choose_default_font_argument()
+    else:
+        font_name = requested_font_name
     font_path = Path(font_name)
     candidate_paths: list[Path] = []
     if font_path.exists():
@@ -198,13 +238,14 @@ def resolve_font(font_name: str, font_size: int) -> ImageFont.ImageFont:
             except OSError:
                 continue
 
-    for candidate_name in (font_name, "Georgia", "Times New Roman", "DejaVuSerif.ttf"):
+    fallback_names = (font_name,) if not allow_default_family_fallback else (font_name, *DEFAULT_FONT_NAME_CANDIDATES)
+    for candidate_name in fallback_names:
         try:
             return ImageFont.truetype(candidate_name, font_size)
         except OSError:
             continue
 
-    return ImageFont.load_default()
+    raise RuntimeError(f"Unable to resolve a scalable font for {font_name!r} at size {font_size}")
 
 
 def wrap_text_for_card(text: str, draw: ImageDraw.ImageDraw, font: ImageFont.ImageFont, max_width: int) -> list[str]:
@@ -336,7 +377,11 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
     parser.add_argument("--width", type=int, default=1920, help="Video width")
     parser.add_argument("--height", type=int, default=1080, help="Video height")
-    parser.add_argument("--font", default="Georgia", help="Subtitle font name")
+    parser.add_argument(
+        "--font",
+        default="auto",
+        help="Subtitle font family or path. 'auto' selects a verified scalable serif font.",
+    )
     parser.add_argument("--font-size", type=int, default=54, help="Subtitle font size")
     parser.add_argument("--max-chars", type=int, default=120, help="Maximum characters per timed text segment")
     parser.add_argument("--gap", type=float, default=0.18, help="Gap between subtitle segments in seconds")

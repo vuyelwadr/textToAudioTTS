@@ -259,6 +259,39 @@ load_pytorch_module() {
     else
         module load pytorch
     fi
+
+    local python_libdir
+    python_libdir="$(python3 -c 'import sysconfig; print(sysconfig.get_config_var("LIBDIR") or "")' 2>/dev/null || true)"
+    if [[ -n "$python_libdir" && ":${LD_LIBRARY_PATH:-}:" != *":$python_libdir:"* ]]; then
+        export LD_LIBRARY_PATH="$python_libdir:${LD_LIBRARY_PATH:-}"
+    fi
+
+    local nvidia_libdirs
+    nvidia_libdirs="$(
+        python3 - <<'PY' 2>/dev/null
+import site
+from pathlib import Path
+
+seen = set()
+ordered = []
+for base in site.getsitepackages():
+    root = Path(base) / "nvidia"
+    if not root.exists():
+        continue
+    for libdir in sorted(root.glob("*/lib")):
+        if not libdir.is_dir():
+            continue
+        raw = str(libdir.resolve())
+        if raw in seen:
+            continue
+        seen.add(raw)
+        ordered.append(raw)
+print(":".join(ordered))
+PY
+    )"
+    if [[ -n "$nvidia_libdirs" ]]; then
+        export LD_LIBRARY_PATH="$nvidia_libdirs:${LD_LIBRARY_PATH:-}"
+    fi
 }
 
 ensure_python_venv() {
@@ -267,6 +300,7 @@ ensure_python_venv() {
     local bootstrap_marker="$env_path/.bootstrap-complete"
     local current_python_version
     local existing_python_version
+    local existing_python_target=""
     local recreate_env=0
     local lock_fd=""
 
@@ -278,6 +312,14 @@ ensure_python_venv() {
         existing_python_version="$($env_path/bin/python -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo invalid)"
         if [[ "$existing_python_version" != "$current_python_version" ]]; then
             warn "recreating virtual environment $env_path (python $existing_python_version -> $current_python_version)"
+            recreate_env=1
+        fi
+    fi
+
+    if [[ -L "$env_path/bin/python3" ]]; then
+        existing_python_target="$(readlink -f "$env_path/bin/python3" 2>/dev/null || true)"
+        if [[ "$existing_python_target" == /usr/bin/python* ]]; then
+            warn "recreating virtual environment $env_path to avoid unstable system python symlink ($existing_python_target)"
             recreate_env=1
         fi
     fi

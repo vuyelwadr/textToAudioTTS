@@ -234,6 +234,18 @@ def ensure_path(path: Path, label: str) -> None:
         raise FileNotFoundError(f"{label} not found: {path}")
 
 
+def ensure_audit_dependencies_available() -> None:
+    try:
+        import faster_whisper  # noqa: F401
+    except ModuleNotFoundError as exc:
+        raise RuntimeError(
+            "faster-whisper is required when --audit-chunks is enabled. "
+            "On Mahti, source scripts/mahti/bootstrap_audiobook_video.sh before "
+            "running scripts/build_chunked_audiobook.py, or rerun with "
+            "--no-audit-chunks only for an unaudited recovery."
+        ) from exc
+
+
 def compute_source_text_sha256(input_path: Path) -> str:
     return hashlib.sha256(input_path.read_bytes()).hexdigest()
 
@@ -328,10 +340,33 @@ def build_runner_args(
     spec = MODEL_SPECS[model_name]
     runner_args = list(spec.runner_args)
     if model_name == "qwen3_faster_clone":
+        apply_qwen_env_overrides(runner_args, batch=False)
         runner_args.extend(["--reference-audio", str(reference_audio)])
         if reference_text_file is not None:
             runner_args.extend(["--reference-text-file", str(reference_text_file)])
     return runner_args
+
+
+def set_arg_value(args: list[str], flag: str, value: str | None) -> None:
+    if value is None or value == "":
+        return
+    if flag in args:
+        index = args.index(flag)
+        if index + 1 >= len(args):
+            raise ValueError(f"Runner flag {flag} is missing a value")
+        args[index + 1] = value
+    else:
+        args.extend([flag, value])
+
+
+def apply_qwen_env_overrides(runner_args: list[str], *, batch: bool) -> None:
+    set_arg_value(runner_args, "--temperature", os.environ.get("QWEN_TEMPERATURE"))
+    set_arg_value(runner_args, "--top-k", os.environ.get("QWEN_TOP_K"))
+    set_arg_value(runner_args, "--top-p", os.environ.get("QWEN_TOP_P"))
+    set_arg_value(runner_args, "--max-new-tokens", os.environ.get("QWEN_MAX_NEW_TOKENS"))
+    set_arg_value(runner_args, "--max-seq-len", os.environ.get("QWEN_MAX_SEQ_LEN"))
+    if batch:
+        set_arg_value(runner_args, "--workers", os.environ.get("QWEN_BATCH_WORKERS"))
 
 
 def build_batch_runner_args(
@@ -346,6 +381,7 @@ def build_batch_runner_args(
 
     runner_args = list(spec.batch_runner_args)
     if model_name == "qwen3_faster_clone":
+        apply_qwen_env_overrides(runner_args, batch=True)
         runner_args.extend(["--reference-audio", str(reference_audio)])
         if reference_text_file is not None:
             runner_args.extend(["--reference-text-file", str(reference_text_file)])
@@ -801,6 +837,8 @@ def cleanup_work_dir(work_dir: Path) -> None:
 def main() -> int:
     args = parse_args()
     ensure_path(args.input, "Input txt")
+    if args.audit_chunks and not args.dry_run:
+        ensure_audit_dependencies_available()
 
     audiobook_stem = args.input.stem
     output_dir = args.output_dir

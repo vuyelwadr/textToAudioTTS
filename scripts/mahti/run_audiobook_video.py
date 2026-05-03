@@ -41,6 +41,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--paragraph-size", type=int, default=56)
     parser.add_argument("--heading-size", type=int, default=88)
     parser.add_argument("--focus-line-ratio", type=float, default=0.62)
+    parser.add_argument("--chapter-end-hold", type=float, default=3.0)
+    parser.add_argument("--chapter-transition", type=float, default=0.6)
+    parser.add_argument("--chapter-start-hold", type=float, default=2.0)
+    parser.add_argument("--chapter-audio-output", type=Path)
     parser.add_argument("--show-active-line", action="store_true", help="Render the red progress line")
     parser.add_argument(
         "--active-line-timing",
@@ -142,6 +146,12 @@ def build_command(
         str(args.heading_size),
         "--focus-line-ratio",
         str(args.focus_line_ratio),
+        "--chapter-end-hold",
+        str(args.chapter_end_hold),
+        "--chapter-transition",
+        str(args.chapter_transition),
+        "--chapter-start-hold",
+        str(args.chapter_start_hold),
     ]
 
     if text_path is not None and text_path.exists():
@@ -154,6 +164,8 @@ def build_command(
 
     if chunk_audio_dir is not None and chunk_audio_dir.exists():
         command.extend(["--chunk-audio-dir", str(chunk_audio_dir)])
+    if args.chapter_audio_output is not None:
+        command.extend(["--chapter-audio-output", str(args.chapter_audio_output)])
 
     if args.show_active_line:
         command.append("--show-active-line")
@@ -237,6 +249,10 @@ def main() -> int:
         "active_line_asr_device": args.active_line_asr_device if args.show_active_line else None,
         "active_line_asr_workers": args.active_line_asr_workers if args.show_active_line else None,
         "active_line_asr_cache_dir": str(args.active_line_asr_cache_dir) if args.active_line_asr_cache_dir else None,
+        "chapter_end_hold": args.chapter_end_hold,
+        "chapter_transition": args.chapter_transition,
+        "chapter_start_hold": args.chapter_start_hold,
+        "chapter_audio_output": str(args.chapter_audio_output) if args.chapter_audio_output else None,
         "command": command,
     }
     timing_path.write_text(json.dumps(timing_payload, indent=2) + "\n", encoding="utf-8")

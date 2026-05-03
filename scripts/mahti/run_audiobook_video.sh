@@ -15,11 +15,37 @@
 
 set -euo pipefail
 
-if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
-    SCRIPT_DIR="${SLURM_SUBMIT_DIR}/scripts/mahti"
-else
-    SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-fi
+resolve_script_dir() {
+    local source_dir
+    local job_command
+    local command_dir
+
+    source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    if [[ -f "$source_dir/common.sh" ]]; then
+        printf '%s\n' "$source_dir"
+        return 0
+    fi
+
+    if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
+        printf '%s\n' "${SLURM_SUBMIT_DIR}/scripts/mahti"
+        return 0
+    fi
+
+    if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+        job_command="$(scontrol show job "$SLURM_JOB_ID" -o 2>/dev/null | sed -n 's/.* Command=\([^ ]*\).*/\1/p')"
+        if [[ -n "$job_command" && -f "$job_command" ]]; then
+            command_dir=$(cd -- "$(dirname -- "$job_command")" && pwd)
+            if [[ -f "$command_dir/common.sh" ]]; then
+                printf '%s\n' "$command_dir"
+                return 0
+            fi
+        fi
+    fi
+
+    printf '%s\n' "$source_dir"
+}
+
+SCRIPT_DIR="$(resolve_script_dir)"
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 
 # shellcheck disable=SC1091

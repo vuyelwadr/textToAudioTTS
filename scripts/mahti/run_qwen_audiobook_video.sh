@@ -21,11 +21,37 @@
 
 set -euo pipefail
 
-if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
-    SCRIPT_DIR="${SLURM_SUBMIT_DIR}/scripts/mahti"
-else
-    SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
-fi
+resolve_script_dir() {
+    local source_dir
+    local job_command
+    local command_dir
+
+    source_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+    if [[ -f "$source_dir/common.sh" ]]; then
+        printf '%s\n' "$source_dir"
+        return 0
+    fi
+
+    if [[ -n "${SLURM_SUBMIT_DIR:-}" && -f "${SLURM_SUBMIT_DIR}/scripts/mahti/common.sh" ]]; then
+        printf '%s\n' "${SLURM_SUBMIT_DIR}/scripts/mahti"
+        return 0
+    fi
+
+    if [[ -n "${SLURM_JOB_ID:-}" ]]; then
+        job_command="$(scontrol show job "$SLURM_JOB_ID" -o 2>/dev/null | sed -n 's/.* Command=\([^ ]*\).*/\1/p')"
+        if [[ -n "$job_command" && -f "$job_command" ]]; then
+            command_dir=$(cd -- "$(dirname -- "$job_command")" && pwd)
+            if [[ -f "$command_dir/common.sh" ]]; then
+                printf '%s\n' "$command_dir"
+                return 0
+            fi
+        fi
+    fi
+
+    printf '%s\n' "$source_dir"
+}
+
+SCRIPT_DIR="$(resolve_script_dir)"
 REPO_ROOT=$(cd -- "$SCRIPT_DIR/../.." && pwd)
 
 # shellcheck disable=SC1091
@@ -72,6 +98,10 @@ VIDEO_ASR_WORKERS="${VIDEO_ASR_WORKERS:-auto}"
 VIDEO_CODEC="${VIDEO_CODEC:-libx264}"
 VIDEO_PRESET="${VIDEO_PRESET:-veryfast}"
 VIDEO_CRF="${VIDEO_CRF:-18}"
+CHAPTER_END_HOLD="${CHAPTER_END_HOLD:-3.0}"
+CHAPTER_TRANSITION="${CHAPTER_TRANSITION:-0.6}"
+CHAPTER_START_HOLD="${CHAPTER_START_HOLD:-2.0}"
+CHAPTER_AUDIO_OUTPUT="${CHAPTER_AUDIO_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_chapter_gaps.wav}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.wav}"
 REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.transcript.txt}"
 
@@ -144,6 +174,13 @@ if [[ -n "$MAX_CHUNKS" && "$MAX_CHUNKS" != "all" ]]; then
     render_args+=(--max-chunks "$MAX_CHUNKS")
 fi
 
+if [[ "$AUDIT_CHUNKS" == "1" ]]; then
+    # Chunk audit uses faster-whisper from the same environment as active-line video.
+    # The per-chunk Qwen generation still runs in its own bootstrap inside run_chunks.sh.
+    # shellcheck disable=SC1091
+    source "$SCRIPT_DIR/bootstrap_audiobook_video.sh"
+fi
+
 python "$REPO_ROOT/scripts/build_chunked_audiobook.py" "${render_args[@]}"
 
 SUMMARY_PATH="$WORK_DIR/$BOOK_STEM/audiobook_summary.json"
@@ -164,12 +201,17 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
         --active-line-asr-workers "$VIDEO_ASR_WORKERS" \
         --video-codec "$VIDEO_CODEC" \
         --video-preset "$VIDEO_PRESET" \
-        --video-crf "$VIDEO_CRF"
+        --video-crf "$VIDEO_CRF" \
+        --chapter-end-hold "$CHAPTER_END_HOLD" \
+        --chapter-transition "$CHAPTER_TRANSITION" \
+        --chapter-start-hold "$CHAPTER_START_HOLD" \
+        --chapter-audio-output "$CHAPTER_AUDIO_OUTPUT"
 fi
 
 echo "[qwen-audiobook] summary: $SUMMARY_PATH"
 echo "[qwen-audiobook] audio: $AUDIO_OUTPUT"
 if [[ "$GENERATE_VIDEO" == "1" ]]; then
+    echo "[qwen-audiobook] chapter-gap audio: $CHAPTER_AUDIO_OUTPUT"
     echo "[qwen-audiobook] video: $VIDEO_OUTPUT"
     echo "[qwen-audiobook] video timing: $TIMING_OUTPUT"
 fi
