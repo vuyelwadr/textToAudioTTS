@@ -8,6 +8,7 @@ For live run status, see `RUNNING_STATUS.md`.
 
 - Generate and compare audiobook-quality speech from long text.
 - Run the heavy model stacks on CSC GPU nodes instead of locally.
+- Keep final MP4 rendering on CPU partitions unless a run explicitly needs GPU-backed ASR timing.
 - Keep verification outputs separate from full audiobook runs.
 - Join chunked WAVs into a single final audio file once a model finishes.
 
@@ -175,11 +176,11 @@ python scripts/make_autoscroll_video.py \
 
 ### Cluster video generation
 
-For future full-book runs on CSC, generate the video inside the same job allocation after the audiobook finishes:
+For future full-book runs on CSC, keep the GPU allocation focused on TTS plus chunk audit and let the wrapper submit the MP4 render to a CPU partition:
 
 ```bash
 MODE=full PARALLEL_MODELS=1 FORCE=0 GENERATE_VIDEO=1 \
-VIDEO_MODEL=qwen3_faster_clone VIDEO_ASR_DEVICE=cuda \
+VIDEO_MODEL=qwen3_faster_clone VIDEO_RENDER_MODE=submit_cpu \
 sbatch --account project_2010549 \
   --partition gpusmall \
   --gres gpu:a100:2,nvme:900 \
@@ -187,19 +188,29 @@ sbatch --account project_2010549 \
   scripts/mahti/run_half_of_a_yellow_sun.sh
 ```
 
+That path reuses the chunk ASR cache generated during the audio audit, so the CPU video job usually spends its time on layout and `libx264` encoding instead of redoing alignment work.
+
 If you only want the video step for an already-generated audiobook, use:
 
 ```bash
 CSC_PROJECT=project_2010549 \
-bash scripts/mahti/submit_audiobook_video.sh --cluster mahti --mode full -- \
+bash scripts/mahti/submit_audiobook_video.sh --cluster mahti --mode full --resource-mode cpu -- \
   --summary /scratch/project_2010549/$USER/textToAudioTTS-mahti/generated/audiobooks-half_of_a_yellow_sun-full/audiobook_summary.json \
   --model qwen3_faster_clone \
   --show-active-line \
   --active-line-timing asr \
-  --active-line-asr-device cuda
+  --active-line-asr-device cpu \
+  --active-line-asr-cache-dir /scratch/project_2010549/$USER/textToAudioTTS-mahti/generated/audiobooks-half_of_a_yellow_sun-full/half_of_a_yellow_sun/qwen3_faster_clone/chunk_audit/asr_cache
 ```
 
-The current chunk-ASR path in `scripts/make_autoscroll_video.py` reuses `faster-whisper` models and fans chunk alignment across all visible GPUs in the allocation. The standalone submit helper requests 2 GPUs in `full` mode on both Mahti and Puhti so the video step can use both.
+### Chunking guardrails
+
+Full-book runs now default to two guardrails before the join/video steps:
+
+- `scripts/build_chunked_audiobook.py` strips large numbered note/endnote walls that appear immediately before `CHAPTER` headings, which prevents pathological note-only chunks from being synthesized as audiobook prose.
+- `scripts/mahti/run_audiobook_video.py` refuses to render a video when the chunk audit reports blocking chunks, so a broken audio run cannot silently produce a misleading MP4.
+
+The summary JSON records `effective_input` when sanitization changes the source text, and the video runner prefers that cleaned input plus any corrected chunk text directory.
 
 ## CSC billing notes
 

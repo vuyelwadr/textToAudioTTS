@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "usage: scripts/mahti/submit_audiobook_video.sh [--cluster auto|mahti|puhti] [--mode smoke|full] [--account <project>] [submit options...] [-- runner args...]" >&2
+    echo "usage: scripts/mahti/submit_audiobook_video.sh [--cluster auto|mahti|puhti] [--mode smoke|full] [--resource-mode gpu|cpu] [--account <project>] [submit options...] [-- runner args...]" >&2
     exit 2
 fi
 
@@ -30,6 +30,7 @@ detect_cluster_name() {
 
 MODE="full"
 CLUSTER="auto"
+RESOURCE_MODE="gpu"
 ACCOUNT="${CSC_PROJECT:-}"
 PARTITION_OVERRIDE=""
 TIME_OVERRIDE=""
@@ -46,6 +47,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --mode)
             MODE="$2"
+            shift 2
+            ;;
+        --resource-mode)
+            RESOURCE_MODE="$2"
             shift 2
             ;;
         --account)
@@ -113,32 +118,78 @@ esac
 
 case "$MODE" in
     smoke)
-        TIME="00:20:00"
-        case "$CLUSTER" in
-            puhti)
-                PARTITION="gputest"
-                CPUS="10"
-                GRES="gpu:v100:1"
+        case "$RESOURCE_MODE" in
+            cpu)
+                TIME="00:45:00"
+                case "$CLUSTER" in
+                    puhti)
+                        PARTITION="small"
+                        CPUS="10"
+                        ;;
+                    *)
+                        PARTITION="small"
+                        CPUS="8"
+                        ;;
+                esac
+                GRES=""
+                ;;
+            gpu)
+                TIME="00:20:00"
+                case "$CLUSTER" in
+                    puhti)
+                        PARTITION="gputest"
+                        CPUS="10"
+                        GRES="gpu:v100:1"
+                        ;;
+                    *)
+                        PARTITION="gputest"
+                        CPUS="16"
+                        GRES="gpu:a100:1,nvme:900"
+                        ;;
+                esac
                 ;;
             *)
-                PARTITION="gputest"
-                CPUS="16"
-                GRES="gpu:a100:1,nvme:900"
+                echo "unknown resource mode: $RESOURCE_MODE" >&2
+                echo "expected gpu or cpu" >&2
+                exit 2
                 ;;
         esac
         ;;
     full)
-        TIME="04:00:00"
-        case "$CLUSTER" in
-            puhti)
-                PARTITION="gpu"
-                CPUS="20"
-                GRES="gpu:v100:2"
+        case "$RESOURCE_MODE" in
+            cpu)
+                TIME="08:00:00"
+                case "$CLUSTER" in
+                    puhti)
+                        PARTITION="small"
+                        CPUS="20"
+                        ;;
+                    *)
+                        PARTITION="small"
+                        CPUS="32"
+                        ;;
+                esac
+                GRES=""
+                ;;
+            gpu)
+                TIME="04:00:00"
+                case "$CLUSTER" in
+                    puhti)
+                        PARTITION="gpu"
+                        CPUS="20"
+                        GRES="gpu:v100:2"
+                        ;;
+                    *)
+                        PARTITION="gpusmall"
+                        CPUS="32"
+                        GRES="gpu:a100:2,nvme:900"
+                        ;;
+                esac
                 ;;
             *)
-                PARTITION="gpusmall"
-                CPUS="32"
-                GRES="gpu:a100:2,nvme:900"
+                echo "unknown resource mode: $RESOURCE_MODE" >&2
+                echo "expected gpu or cpu" >&2
+                exit 2
                 ;;
         esac
         ;;
@@ -163,9 +214,10 @@ if [[ -n "$MEM" ]]; then
     SBATCH_MEM_ARGS=(--mem "$MEM")
 fi
 
-JOB_NAME="tts-video-${CLUSTER}"
+JOB_NAME="tts-video-${CLUSTER}-${RESOURCE_MODE}"
 
-printf 'submitting audiobook video on %s (%s, %s, %s, %s)\n' "$CLUSTER" "$PARTITION" "$TIME" "$CPUS" "$GRES" >&2
+printf 'submitting audiobook video on %s (%s, %s, %s, %s)\n' \
+    "$CLUSTER" "$PARTITION" "$TIME" "$CPUS" "${GRES:-cpu-only}" >&2
 
 SBATCH_CMD=(
     sbatch
@@ -175,8 +227,11 @@ SBATCH_CMD=(
     --time "$TIME"
     --ntasks 1
     --cpus-per-task "$CPUS"
-    --gres "$GRES"
 )
+
+if [[ -n "$GRES" ]]; then
+    SBATCH_CMD+=(--gres "$GRES")
+fi
 
 if [[ ${#SBATCH_MEM_ARGS[@]} -gt 0 ]]; then
     SBATCH_CMD+=("${SBATCH_MEM_ARGS[@]}")

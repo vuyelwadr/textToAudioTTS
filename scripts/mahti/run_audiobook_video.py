@@ -92,7 +92,8 @@ def resolve_from_summary(summary_path: Path, model_name: str) -> tuple[Path | No
     chunk_outputs = [Path(item) for item in model_entry.get("chunk_outputs", [])]
     chunk_audio_dir = chunk_outputs[0].parent if chunk_outputs else None
 
-    text_path = Path(summary["input"]) if summary.get("input") else None
+    effective_input = summary.get("effective_input") or summary.get("input")
+    text_path = Path(effective_input) if effective_input else None
     audio_path = Path(model_entry["final_output"])
     return text_path, chunk_text_dir, chunk_audio_dir, audio_path
 

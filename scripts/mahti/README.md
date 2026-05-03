@@ -161,6 +161,23 @@ scripts/mahti/submit_model.sh kyutai-tts --mode full
 
 If the auto-detected cluster defaults are not what you want, override them explicitly with `--cluster`, `--partition`, `--cpus`, `--gres`, `--mem`, or `--time`.
 
+## Audiobook Video Policy
+
+For long audiobook runs, keep the GPU allocation focused on TTS plus chunk audit and submit the final MP4 render to a CPU partition. The repo wrappers now default to `VIDEO_RENDER_MODE=submit_cpu`, and the submitted video job reuses the chunk ASR cache from the audio audit when it is present.
+
+If you need a standalone render for an existing audiobook summary, use the submit helper in CPU mode:
+
+```bash
+CSC_PROJECT=project_2010549 \
+bash scripts/mahti/submit_audiobook_video.sh --cluster mahti --mode full --resource-mode cpu -- \
+  --summary /scratch/project_2010549/$USER/textToAudioTTS-mahti/generated/.../audiobook_summary.json \
+  --model qwen3_faster_clone \
+  --show-active-line \
+  --active-line-timing asr \
+  --active-line-asr-device cpu \
+  --active-line-asr-cache-dir /scratch/project_2010549/$USER/textToAudioTTS-mahti/generated/.../chunk_audit/asr_cache
+```
+
 ## Monitoring Jobs And Logs
 
 - Queue status for your jobs:

@@ -12,7 +12,7 @@
 #     scripts/mahti/run_half_of_a_yellow_sun.sh
 #
 #   MODE=full PARALLEL_MODELS=1 FORCE=0 GENERATE_VIDEO=1 VIDEO_MODEL=qwen3_faster_clone \
-#     VIDEO_ASR_DEVICE=cuda sbatch --account <project> \
+#     VIDEO_RENDER_MODE=submit_cpu sbatch --account <project> \
 #     --partition gpusmall --gres gpu:a100:2,nvme:900 --cpus-per-task 32 \
 #     scripts/mahti/run_half_of_a_yellow_sun.sh
 #
@@ -42,11 +42,24 @@ PARALLEL_MODELS="${PARALLEL_MODELS:-}"
 FORCE="${FORCE:-0}"
 GENERATE_VIDEO="${GENERATE_VIDEO:-0}"
 VIDEO_MODEL="${VIDEO_MODEL:-qwen3_faster_clone}"
+VIDEO_RENDER_MODE="${VIDEO_RENDER_MODE:-submit_cpu}"
 VIDEO_ASR_DEVICE="${VIDEO_ASR_DEVICE:-cuda}"
 VIDEO_ASR_MODEL="${VIDEO_ASR_MODEL:-small.en}"
 VIDEO_ACTIVE_LINE_TIMING="${VIDEO_ACTIVE_LINE_TIMING:-asr}"
 VIDEO_OUTPUT="${VIDEO_OUTPUT:-}"
 VIDEO_TIMING_OUTPUT="${VIDEO_TIMING_OUTPUT:-}"
+VIDEO_ASR_CACHE_DIR="${VIDEO_ASR_CACHE_DIR:-}"
+VIDEO_SUBMIT_CLUSTER="${VIDEO_SUBMIT_CLUSTER:-mahti}"
+VIDEO_SUBMIT_MODE="${VIDEO_SUBMIT_MODE:-full}"
+VIDEO_SUBMIT_RESOURCE_MODE="${VIDEO_SUBMIT_RESOURCE_MODE:-cpu}"
+VIDEO_SUBMIT_ACCOUNT="${VIDEO_SUBMIT_ACCOUNT:-${CSC_PROJECT:-project_2010549}}"
+VIDEO_SUBMIT_PARTITION="${VIDEO_SUBMIT_PARTITION:-}"
+VIDEO_SUBMIT_TIME="${VIDEO_SUBMIT_TIME:-}"
+VIDEO_SUBMIT_CPUS="${VIDEO_SUBMIT_CPUS:-}"
+VIDEO_SUBMIT_GRES="${VIDEO_SUBMIT_GRES:-}"
+VIDEO_SUBMIT_MEM="${VIDEO_SUBMIT_MEM:-}"
+VIDEO_SUBMIT_ASR_DEVICE="${VIDEO_SUBMIT_ASR_DEVICE:-cpu}"
+VIDEO_SUBMIT_JOB_RECORD="${VIDEO_SUBMIT_JOB_RECORD:-}"
 INPUT_FILE="${INPUT_FILE:-$REPO_ROOT/library/halfOfAYellowSun/half_of_a_yellow_sun.txt}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.wav}"
 REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/outputs/video_downloads/haCxgJSFmFc/haCxgJSFmFc_reference_8s.transcript.auto.txt}"
@@ -97,21 +110,67 @@ fi
 python "$SCRIPT_DIR/../build_chunked_audiobook.py" "${args[@]}"
 
 if [[ "$GENERATE_VIDEO" == "1" ]]; then
-    video_args=(
-        --summary "$WORK_DIR/audiobook_summary.json"
+    audiobook_stem=$(basename "${INPUT_FILE%.*}")
+    summary_path="$WORK_DIR/$audiobook_stem/audiobook_summary.json"
+    effective_video_asr_cache_dir="${VIDEO_ASR_CACHE_DIR:-$WORK_DIR/$audiobook_stem/$VIDEO_MODEL/chunk_audit/asr_cache}"
+    effective_video_submit_job_record="${VIDEO_SUBMIT_JOB_RECORD:-$OUTPUT_DIR/${VIDEO_MODEL}_video_job.txt}"
+    video_common_args=(
+        --summary "$summary_path"
         --model "$VIDEO_MODEL"
         --show-active-line
         --active-line-timing "$VIDEO_ACTIVE_LINE_TIMING"
         --active-line-asr-model "$VIDEO_ASR_MODEL"
-        --active-line-asr-device "$VIDEO_ASR_DEVICE"
+        --active-line-asr-cache-dir "$effective_video_asr_cache_dir"
     )
 
     if [[ -n "$VIDEO_OUTPUT" ]]; then
-        video_args+=(--output "$VIDEO_OUTPUT")
+        video_common_args+=(--output "$VIDEO_OUTPUT")
     fi
     if [[ -n "$VIDEO_TIMING_OUTPUT" ]]; then
-        video_args+=(--timing-output "$VIDEO_TIMING_OUTPUT")
+        video_common_args+=(--timing-output "$VIDEO_TIMING_OUTPUT")
     fi
 
-    bash "$SCRIPT_DIR/run_audiobook_video.sh" "${video_args[@]}"
+    case "$VIDEO_RENDER_MODE" in
+        inline)
+            bash "$SCRIPT_DIR/run_audiobook_video.sh" \
+                "${video_common_args[@]}" \
+                --active-line-asr-device "$VIDEO_ASR_DEVICE"
+            ;;
+        submit_cpu)
+            submit_args=(
+                --cluster "$VIDEO_SUBMIT_CLUSTER"
+                --mode "$VIDEO_SUBMIT_MODE"
+                --resource-mode "$VIDEO_SUBMIT_RESOURCE_MODE"
+                --account "$VIDEO_SUBMIT_ACCOUNT"
+            )
+            if [[ -n "$VIDEO_SUBMIT_PARTITION" ]]; then
+                submit_args+=(--partition "$VIDEO_SUBMIT_PARTITION")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_TIME" ]]; then
+                submit_args+=(--time "$VIDEO_SUBMIT_TIME")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_CPUS" ]]; then
+                submit_args+=(--cpus "$VIDEO_SUBMIT_CPUS")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_GRES" ]]; then
+                submit_args+=(--gres "$VIDEO_SUBMIT_GRES")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_MEM" ]]; then
+                submit_args+=(--mem "$VIDEO_SUBMIT_MEM")
+            fi
+
+            video_submit_output="$(
+                bash "$SCRIPT_DIR/submit_audiobook_video.sh" \
+                    "${submit_args[@]}" \
+                    -- \
+                    "${video_common_args[@]}" \
+                    --active-line-asr-device "$VIDEO_SUBMIT_ASR_DEVICE"
+            )"
+            printf '%s\n' "$video_submit_output"
+            printf '%s\n' "$video_submit_output" > "$effective_video_submit_job_record"
+            ;;
+        *)
+            die "unsupported VIDEO_RENDER_MODE: $VIDEO_RENDER_MODE"
+            ;;
+    esac
 fi

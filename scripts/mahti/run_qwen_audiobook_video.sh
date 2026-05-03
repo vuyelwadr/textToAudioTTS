@@ -9,12 +9,13 @@
 #   TARGET_AUDIO_SECONDS=10800   # Approximate output duration; 0 renders the whole book.
 #   MAX_CHUNKS=42                # Overrides TARGET_AUDIO_SECONDS when set.
 #   FORCE=1                      # Regenerate existing chunks/audio/video.
-#   GENERATE_VIDEO=1             # Render active-line MP4 after audio succeeds.
+#   GENERATE_VIDEO=1             # Render or submit active-line MP4 after audio succeeds.
+#   VIDEO_RENDER_MODE=submit_cpu # submit_cpu | inline
 #   RUN_LABEL=qwen3_3h           # Output folder suffix.
 #
 # Example:
 #   INPUT_FILE=$PWD/library/PrometheusAtlas/PrometheusAtlas.txt \
-#   TARGET_AUDIO_SECONDS=10800 FORCE=1 GENERATE_VIDEO=1 \
+#   TARGET_AUDIO_SECONDS=10800 FORCE=1 GENERATE_VIDEO=1 VIDEO_RENDER_MODE=submit_cpu \
 #   sbatch --account project_2010549 --partition gpusmall \
 #     --gres gpu:a100:1,nvme:900 --cpus-per-task 16 --time 10:00:00 \
 #     scripts/mahti/run_qwen_audiobook_video.sh
@@ -92,9 +93,11 @@ AUDIT_ASR_DEVICE="${AUDIT_ASR_DEVICE:-cuda}"
 AUDIT_ASR_MODEL="${AUDIT_ASR_MODEL:-small.en}"
 AUDIT_WORKERS="${AUDIT_WORKERS:-auto}"
 GENERATE_VIDEO="${GENERATE_VIDEO:-1}"
+VIDEO_RENDER_MODE="${VIDEO_RENDER_MODE:-submit_cpu}"
 VIDEO_ASR_DEVICE="${VIDEO_ASR_DEVICE:-cuda}"
 VIDEO_ASR_MODEL="${VIDEO_ASR_MODEL:-small.en}"
 VIDEO_ASR_WORKERS="${VIDEO_ASR_WORKERS:-auto}"
+VIDEO_ASR_CACHE_DIR="${VIDEO_ASR_CACHE_DIR:-$WORK_DIR/$BOOK_STEM/$MODEL/chunk_audit/asr_cache}"
 VIDEO_CODEC="${VIDEO_CODEC:-libx264}"
 VIDEO_PRESET="${VIDEO_PRESET:-veryfast}"
 VIDEO_CRF="${VIDEO_CRF:-18}"
@@ -102,6 +105,17 @@ CHAPTER_END_HOLD="${CHAPTER_END_HOLD:-3.0}"
 CHAPTER_TRANSITION="${CHAPTER_TRANSITION:-0.6}"
 CHAPTER_START_HOLD="${CHAPTER_START_HOLD:-2.0}"
 CHAPTER_AUDIO_OUTPUT="${CHAPTER_AUDIO_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_chapter_gaps.wav}"
+VIDEO_SUBMIT_CLUSTER="${VIDEO_SUBMIT_CLUSTER:-mahti}"
+VIDEO_SUBMIT_MODE="${VIDEO_SUBMIT_MODE:-full}"
+VIDEO_SUBMIT_RESOURCE_MODE="${VIDEO_SUBMIT_RESOURCE_MODE:-cpu}"
+VIDEO_SUBMIT_ACCOUNT="${VIDEO_SUBMIT_ACCOUNT:-${CSC_PROJECT:-project_2010549}}"
+VIDEO_SUBMIT_PARTITION="${VIDEO_SUBMIT_PARTITION:-}"
+VIDEO_SUBMIT_TIME="${VIDEO_SUBMIT_TIME:-}"
+VIDEO_SUBMIT_CPUS="${VIDEO_SUBMIT_CPUS:-}"
+VIDEO_SUBMIT_GRES="${VIDEO_SUBMIT_GRES:-}"
+VIDEO_SUBMIT_MEM="${VIDEO_SUBMIT_MEM:-}"
+VIDEO_SUBMIT_ASR_DEVICE="${VIDEO_SUBMIT_ASR_DEVICE:-cpu}"
+VIDEO_SUBMIT_JOB_RECORD="${VIDEO_SUBMIT_JOB_RECORD:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_video_job.txt}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.wav}"
 REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.transcript.txt}"
 
@@ -189,7 +203,7 @@ VIDEO_OUTPUT="${VIDEO_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_active_line.mp4}
 TIMING_OUTPUT="${TIMING_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_active_line.timing.json}"
 
 if [[ "$GENERATE_VIDEO" == "1" ]]; then
-    bash "$SCRIPT_DIR/run_audiobook_video.sh" \
+    video_common_args=(
         --summary "$SUMMARY_PATH" \
         --model "$MODEL" \
         --output "$VIDEO_OUTPUT" \
@@ -197,8 +211,8 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
         --show-active-line \
         --active-line-timing asr \
         --active-line-asr-model "$VIDEO_ASR_MODEL" \
-        --active-line-asr-device "$VIDEO_ASR_DEVICE" \
         --active-line-asr-workers "$VIDEO_ASR_WORKERS" \
+        --active-line-asr-cache-dir "$VIDEO_ASR_CACHE_DIR" \
         --video-codec "$VIDEO_CODEC" \
         --video-preset "$VIDEO_PRESET" \
         --video-crf "$VIDEO_CRF" \
@@ -206,12 +220,64 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
         --chapter-transition "$CHAPTER_TRANSITION" \
         --chapter-start-hold "$CHAPTER_START_HOLD" \
         --chapter-audio-output "$CHAPTER_AUDIO_OUTPUT"
+    )
+
+    case "$VIDEO_RENDER_MODE" in
+        inline)
+            bash "$SCRIPT_DIR/run_audiobook_video.sh" \
+                "${video_common_args[@]}" \
+                --active-line-asr-device "$VIDEO_ASR_DEVICE"
+            ;;
+        submit_cpu)
+            submit_args=(
+                --cluster "$VIDEO_SUBMIT_CLUSTER"
+                --mode "$VIDEO_SUBMIT_MODE"
+                --resource-mode "$VIDEO_SUBMIT_RESOURCE_MODE"
+                --account "$VIDEO_SUBMIT_ACCOUNT"
+            )
+            if [[ -n "$VIDEO_SUBMIT_PARTITION" ]]; then
+                submit_args+=(--partition "$VIDEO_SUBMIT_PARTITION")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_TIME" ]]; then
+                submit_args+=(--time "$VIDEO_SUBMIT_TIME")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_CPUS" ]]; then
+                submit_args+=(--cpus "$VIDEO_SUBMIT_CPUS")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_GRES" ]]; then
+                submit_args+=(--gres "$VIDEO_SUBMIT_GRES")
+            fi
+            if [[ -n "$VIDEO_SUBMIT_MEM" ]]; then
+                submit_args+=(--mem "$VIDEO_SUBMIT_MEM")
+            fi
+
+            video_submit_output="$(
+                bash "$SCRIPT_DIR/submit_audiobook_video.sh" \
+                    "${submit_args[@]}" \
+                    -- \
+                    "${video_common_args[@]}" \
+                    --active-line-asr-device "$VIDEO_SUBMIT_ASR_DEVICE"
+            )"
+            printf '%s\n' "$video_submit_output"
+            printf '%s\n' "$video_submit_output" > "$VIDEO_SUBMIT_JOB_RECORD"
+            ;;
+        *)
+            echo "Unsupported VIDEO_RENDER_MODE: $VIDEO_RENDER_MODE" >&2
+            exit 2
+            ;;
+    esac
 fi
 
 echo "[qwen-audiobook] summary: $SUMMARY_PATH"
 echo "[qwen-audiobook] audio: $AUDIO_OUTPUT"
 if [[ "$GENERATE_VIDEO" == "1" ]]; then
     echo "[qwen-audiobook] chapter-gap audio: $CHAPTER_AUDIO_OUTPUT"
-    echo "[qwen-audiobook] video: $VIDEO_OUTPUT"
-    echo "[qwen-audiobook] video timing: $TIMING_OUTPUT"
+    if [[ "$VIDEO_RENDER_MODE" == "inline" ]]; then
+        echo "[qwen-audiobook] video: $VIDEO_OUTPUT"
+        echo "[qwen-audiobook] video timing: $TIMING_OUTPUT"
+    else
+        echo "[qwen-audiobook] video submission: $VIDEO_SUBMIT_JOB_RECORD"
+        echo "[qwen-audiobook] video target: $VIDEO_OUTPUT"
+        echo "[qwen-audiobook] video timing target: $TIMING_OUTPUT"
+    fi
 fi
