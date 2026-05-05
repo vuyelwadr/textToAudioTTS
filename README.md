@@ -212,6 +212,8 @@ Full-book runs now default to two guardrails before the join/video steps:
 
 The summary JSON records `effective_input` when sanitization changes the source text, and the video runner prefers that cleaned input plus any corrected chunk text directory.
 
+For Qwen full-book runs, keep chunk sizes conservative. The production wrapper default is `CHUNK_SIZE=2200`; larger values can hit Qwen's fixed output ceiling and produce WAVs that sound valid but cover only part of the requested chunk. The chunk audit catches this as `truncated_current_chunk`, and any run with that status must be relaunched from a fresh output root with smaller chunks.
+
 ## CSC billing notes
 
 These figures are from CSC Docs and should be treated as the source of truth when sizing jobs:
