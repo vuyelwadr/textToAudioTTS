@@ -1074,6 +1074,13 @@ def main() -> int:
                 )
                 run_summaries_by_model[model_name] = existing_result
             else:
+                model_dir = work_dir / model_name
+                if model_dir.exists():
+                    print(
+                        f"Existing render state for {model_name} is not reusable; "
+                        f"clearing {model_dir} before rerendering"
+                    )
+                    cleanup_work_dir(model_dir)
                 models_to_render.append(model_name)
     else:
         models_to_render = list(args.models)
