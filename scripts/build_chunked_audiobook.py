@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import shlex
 import subprocess
 import wave
@@ -972,8 +973,6 @@ def cleanup_work_dir(work_dir: Path) -> None:
     if work_dir.exists():
         for child in sorted(work_dir.glob("*")):
             if child.is_dir():
-                import shutil
-
                 shutil.rmtree(child)
             else:
                 child.unlink()
@@ -1008,8 +1007,6 @@ def main() -> int:
 
     chunk_root = work_dir / "chunks"
     if args.force and chunk_root.exists():
-        import shutil
-
         shutil.rmtree(chunk_root)
 
     if not args.force:
@@ -1021,7 +1018,13 @@ def main() -> int:
                 min_chunk_size=args.min_chunk_size,
             )
             print(f"Reusing existing chunk manifest: {manifest_path}")
-        except FileNotFoundError:
+        except FileNotFoundError as exc:
+            if chunk_root.exists():
+                print(
+                    "Existing chunk manifest cannot be reused; "
+                    f"removing stale chunk tree before rebuilding: {chunk_root} ({exc})"
+                )
+                shutil.rmtree(chunk_root)
             manifest_path, plan_path, chunk_files, manifest = chunk_input_text(
                 effective_input_path,
                 chunk_root,

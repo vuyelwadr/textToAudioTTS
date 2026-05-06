@@ -118,6 +118,27 @@ VIDEO_SUBMIT_ASR_DEVICE="${VIDEO_SUBMIT_ASR_DEVICE:-cpu}"
 VIDEO_SUBMIT_JOB_RECORD="${VIDEO_SUBMIT_JOB_RECORD:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_video_job.txt}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.wav}"
 REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.transcript.txt}"
+QWEN_SAFE_MAX_CHUNK_SIZE="${QWEN_SAFE_MAX_CHUNK_SIZE:-2600}"
+ALLOW_LARGE_QWEN_CHUNKS="${ALLOW_LARGE_QWEN_CHUNKS:-0}"
+
+if ! [[ "$CHUNK_SIZE" =~ ^[0-9]+$ ]]; then
+    echo "CHUNK_SIZE must be a positive integer, got: $CHUNK_SIZE" >&2
+    exit 2
+fi
+if ! [[ "$MIN_CHUNK_SIZE" =~ ^[0-9]+$ ]]; then
+    echo "MIN_CHUNK_SIZE must be a positive integer, got: $MIN_CHUNK_SIZE" >&2
+    exit 2
+fi
+if ! [[ "$QWEN_SAFE_MAX_CHUNK_SIZE" =~ ^[0-9]+$ ]]; then
+    echo "QWEN_SAFE_MAX_CHUNK_SIZE must be a positive integer, got: $QWEN_SAFE_MAX_CHUNK_SIZE" >&2
+    exit 2
+fi
+if [[ "$ALLOW_LARGE_QWEN_CHUNKS" != "1" && "$CHUNK_SIZE" -gt "$QWEN_SAFE_MAX_CHUNK_SIZE" ]]; then
+    echo "Refusing CHUNK_SIZE=$CHUNK_SIZE for Qwen full-book generation." >&2
+    echo "Use CHUNK_SIZE<=${QWEN_SAFE_MAX_CHUNK_SIZE}; larger chunks can hit Qwen's fixed audio-token ceiling and produce truncated_current_chunk audit failures." >&2
+    echo "Set ALLOW_LARGE_QWEN_CHUNKS=1 only for a measured experiment with chunk audit enabled." >&2
+    exit 2
+fi
 
 if [[ ! -f "$REFERENCE_AUDIO" ]]; then
     echo "Reference audio not found: $REFERENCE_AUDIO" >&2
