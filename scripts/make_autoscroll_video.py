@@ -335,6 +335,58 @@ def build_asr_cache_path(audio_path: Path, model_name: str, cache_dir: Path | No
     return audio_path.with_name(cache_name)
 
 
+@dataclass
+class _OpenAIWhisperWord:
+    word: str
+    start: float | None
+    end: float | None
+
+
+class _OpenAIWhisperSegment:
+    def __init__(self, raw_segment: dict) -> None:
+        self.words = [
+            _OpenAIWhisperWord(word=w.get("word", ""), start=w.get("start"), end=w.get("end"))
+            for w in raw_segment.get("words", []) or []
+        ]
+
+
+class _OpenAIWhisperAdapter:
+    """Stands in for faster-whisper's WhisperModel when ctranslate2 has no
+    CUDA build for this platform (e.g. Roihu's aarch64 GH200 nodes, where
+    PyPI's ctranslate2 wheel is CPU-only). Uses the plain PyTorch-based
+    openai-whisper package instead, which shares PyTorch's own CUDA support."""
+
+    def __init__(self, model_name: str, device: str) -> None:
+        import whisper
+
+        self._model = whisper.load_model(model_name, device=device)
+
+    def transcribe(self, audio_path: str, *, beam_size: int = 5, **_ignored_kwargs):
+        result = self._model.transcribe(
+            audio_path,
+            word_timestamps=True,
+            condition_on_previous_text=False,
+            beam_size=beam_size,
+        )
+        segments = [_OpenAIWhisperSegment(segment) for segment in result.get("segments", [])]
+        return segments, None
+
+
+def _load_whisper_model(model_name: str, device: str):
+    try:
+        from faster_whisper import WhisperModel
+    except ImportError as exc:
+        raise RuntimeError("faster-whisper is required for audio-aligned active-line timing") from exc
+
+    compute_type = "float16" if device == "cuda" else "int8"
+    try:
+        return WhisperModel(model_name, device=device, compute_type=compute_type)
+    except ValueError as exc:
+        if device != "cuda" or "CUDA support" not in str(exc):
+            raise
+        return _OpenAIWhisperAdapter(model_name, device=device)
+
+
 def transcribe_audio_words(
     audio_path: Path,
     *,
@@ -355,16 +407,10 @@ def transcribe_audio_words(
             if words:
                 return [TimedWord(**item) for item in words]
 
-    try:
-        from faster_whisper import WhisperModel
-    except ImportError as exc:
-        raise RuntimeError("faster-whisper is required for audio-aligned active-line timing") from exc
-
     cache_key = (model_name, device)
     model = _WHISPER_MODEL_CACHE.get(cache_key)
     if model is None:
-        compute_type = "float16" if device == "cuda" else "int8"
-        model = WhisperModel(model_name, device=device, compute_type=compute_type)
+        model = _load_whisper_model(model_name, device)
         _WHISPER_MODEL_CACHE[cache_key] = model
     segments, _ = model.transcribe(
         str(audio_path),
@@ -839,6 +885,68 @@ def build_chapter_chunk_boundaries(chunk_timings: list[ChunkTiming]) -> tuple[di
         last_chunks[chunk_timing.chapter_index] = chunk_timing.chunk_index
 
     return first_chunks, last_chunks
+
+
+def build_chapter_marks(
+    chapters: list[Chapter],
+    *,
+    chunk_timings: list[ChunkTiming] | None = None,
+    blocks: list[Block] | None = None,
+    total_duration: float | None = None,
+) -> list[dict]:
+    """Build real start/end-timestamped chapter marks from the Chapter objects
+    already computed during rendering, for ``--chapters-output``.
+
+    Prefers exact per-chunk timing (``chunk_timings``, populated whenever
+    --chunk-audio-dir / --chunk-duration-manifest / --kokoro-segment-dir drives
+    an exact_timing_payload render): those ``start_time``/``end_time`` values
+    are already absolute seconds into the final rendered audio (chapter-pause
+    gaps included -- see build_chunk_timeline()). Falls back to the coarser
+    per-block ``.start``/``.end`` timing assigned by assign_block_timing()
+    when only duration-weighted timing was available (plain --audio/--text
+    mode with no chunk timing source).
+
+    Returns a flat list of {"index", "title", "start_seconds", "end_seconds"}
+    dicts -- the shape scripts/embed_video_chapters.py's load_chapter_cues()/
+    normalize_chapter_marks() already know how to consume directly.
+    """
+    marks: list[dict] = []
+
+    if chunk_timings:
+        bounds: dict[int, list[float]] = {}
+        for timing in chunk_timings:
+            bound = bounds.setdefault(timing.chapter_index, [timing.start_time, timing.end_time])
+            bound[0] = min(bound[0], timing.start_time)
+            bound[1] = max(bound[1], timing.end_time)
+        for chapter in chapters:
+            bound = bounds.get(chapter.index)
+            if bound is None:
+                continue
+            marks.append(
+                {
+                    "index": chapter.index,
+                    "title": chapter.title,
+                    "start_seconds": bound[0],
+                    "end_seconds": bound[1],
+                }
+            )
+    elif blocks:
+        for chapter in chapters:
+            start_block = blocks[chapter.start_block_index]
+            end_block = blocks[chapter.end_block_index]
+            marks.append(
+                {
+                    "index": chapter.index,
+                    "title": chapter.title,
+                    "start_seconds": start_block.start,
+                    "end_seconds": end_block.end,
+                }
+            )
+
+    if marks and total_duration is not None:
+        marks[-1]["end_seconds"] = max(marks[-1]["end_seconds"], total_duration)
+
+    return marks
 
 
 def resolve_scroll_target(
@@ -1362,10 +1470,26 @@ DEFAULT_FONT_NAME_CANDIDATES = (
 )
 
 
+def _matplotlib_dejavu_serif_path() -> Path | None:
+    # matplotlib bundles DejaVuSerif.ttf on every platform it supports, so it
+    # works as a last-resort font source on minimal systems (e.g. Roihu) with
+    # no system font packages installed at all.
+    try:
+        import matplotlib
+    except ImportError:
+        return None
+    candidate = Path(matplotlib.get_data_path()) / "fonts" / "ttf" / "DejaVuSerif.ttf"
+    return candidate if candidate.exists() else None
+
+
 def choose_default_font_argument() -> str:
     for candidate in DEFAULT_FONT_PATH_CANDIDATES:
         if candidate.exists():
             return str(candidate)
+
+    matplotlib_font = _matplotlib_dejavu_serif_path()
+    if matplotlib_font is not None:
+        return str(matplotlib_font)
 
     for candidate_name in DEFAULT_FONT_NAME_CANDIDATES:
         try:
@@ -2035,6 +2159,17 @@ def parse_args() -> argparse.Namespace:
         help="Worker count for chunked ASR active-line timing, or 'auto'",
     )
     parser.add_argument("--keep-temp", action="store_true", help="Keep intermediate assets")
+    parser.add_argument(
+        "--chapters-output",
+        type=Path,
+        default=None,
+        help=(
+            "Optional path to write the real, timestamped chapter bookmarks "
+            "(index/title/start_seconds/end_seconds) computed during this render, "
+            "as a JSON list -- consumable by scripts/embed_video_chapters.py. "
+            "When omitted, no chapters file is written and rendering is unaffected."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -2387,6 +2522,16 @@ def main() -> int:
             document_image.close()
         if cleanup_needed:
             temp_dir.cleanup()
+
+    if args.chapters_output is not None:
+        chapter_marks = build_chapter_marks(
+            chapters,
+            chunk_timings=chunk_timings,
+            blocks=blocks,
+            total_duration=duration,
+        )
+        args.chapters_output.parent.mkdir(parents=True, exist_ok=True)
+        args.chapters_output.write_text(json.dumps(chapter_marks, indent=2), encoding="utf-8")
 
     print(f"Created autoscroll video: {args.output}", file=sys.stderr if is_streaming_output(args.output) else sys.stdout)
     return 0
