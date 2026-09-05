@@ -246,7 +246,28 @@ Current Schopenhauer playlist metadata (30 Kallipolis readings, ~19 h): `tasks/s
 Speed / GPU knobs:
 
 - `--transcript-device cuda --transcript-compute-type int8` (and `--asr-device cuda`) put both whisper passes on a GPU when one exists. Defaults stay CPU.
-- Measured, `1920x1080` active-line render is roughly **real-time of the finished video** on a Colab T4 VM (`~28 fps` in, `~1.16x` of 24 fps output, `libx264 veryfast crf26`) and `faster-whisper small.en int8` runs about **3x real time on Apple-silicon CPU**. So a 1-hour essay costs ~1 hour of render plus ~2 x ~20 min of whisper; splitting long books into per-essay runs is what makes the job tractable and resumable.
+- Measured, `1920x1080` active-line render is roughly **real-time of the finished video** on a Colab T4 VM (`~28 fps` in, `~1.16x` of 24 fps output, `libx264 veryfast crf26`) and **~3x real time on Apple-silicon CPU** (`~72 fps` in). `faster-whisper small.en int8` runs about **3x real time on Apple-silicon CPU**. So a 1-hour essay costs ~1 hour of render plus ~2 x ~20 min of whisper; splitting long books into per-essay runs is what makes the job tractable and resumable.
+
+### YouTube HTTP 403 on media streams (2026 bot wall) - fix
+
+Since ~mid-2026 YouTube returns `HTTP Error 403: Forbidden` on the actual media stream (metadata still works) from flagged IPs, even with a logged-in browser's cookies. The working fix is a **PO-token provider** plus a recent yt-dlp:
+
+1. `python3 -m pip install -U yt-dlp` (2026.08.x or newer).
+2. Install the bgutil Rust provider (single binary, no node/docker): download `bgutil-pot-macos-*`/`-linux-*` from `https://github.com/jim60105/bgutil-ytdlp-pot-provider-rs/releases/latest`, install to `~/bin/bgutil-pot`, and the plugin zip into the yt-dlp plugins dir.
+3. Run yt-dlp with:
+
+```bash
+yt-dlp --plugin-dirs "$HOME/Library/Application Support/yt-dlp/plugins" \
+  --extractor-args "youtubepot-bgutilcli:cli_path=$HOME/bin/bgutil-pot" <url>
+```
+
+`scripts/process_youtube_hoys_audiobook.py` reads these via the `YTDLP_EXTRA_ARGS` env var (shlex-split, appended to every yt-dlp call), e.g.:
+
+```bash
+export YTDLP_EXTRA_ARGS='--plugin-dirs "$HOME/Library/Application Support/yt-dlp/plugins" --extractor-args youtubepot-bgutilcli:cli_path=$HOME/bin/bgutil-pot'
+```
+
+Providing a PO token does not guarantee a bypass; if it still 403s, the provider can also run in HTTP-server mode (`bgutil-pot server`) which the plugin auto-detects on `http://127.0.0.1:4416`.
 
 ## Google Colab GPU (fast verification and one-off renders)
 

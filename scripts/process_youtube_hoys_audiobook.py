@@ -69,6 +69,20 @@ def yt_dlp_command() -> list[str]:
     return [sys.executable, "-m", "yt_dlp"]
 
 
+def yt_dlp_extra_args() -> list[str]:
+    """Extra yt-dlp flags from $YTDLP_EXTRA_ARGS (shlex-split), if set.
+
+    Used to inject provider/plugin flags for flagged networks, e.g.
+    --plugin-dirs ... and the bgutil PO-token extractor args needed to
+    download from YouTube when it returns HTTP 403 on media streams.
+    """
+    import os
+    import shlex
+
+    raw = os.environ.get("YTDLP_EXTRA_ARGS", "").strip()
+    return shlex.split(raw) if raw else []
+
+
 def parse_index_spec(spec: str) -> set[int]:
     selected: set[int] = set()
     for raw_part in spec.split(","):
@@ -216,6 +230,7 @@ def download_assets(item: PlaylistItem, item_dir: Path, force: bool) -> Path:
     if audio_path is None:
         run(
             yt_dlp_command()
+            + yt_dlp_extra_args()
             + [
                 "-f",
                 "bestaudio",
@@ -230,21 +245,30 @@ def download_assets(item: PlaylistItem, item_dir: Path, force: bool) -> Path:
 
     caption_probe = list(captions_dir.glob(f"{item.video_id}*.json3"))
     if force or not caption_probe:
-        run(
-            yt_dlp_command()
-            + [
-                "--write-auto-subs",
-                "--write-subs",
-                "--sub-langs",
-                "en.*",
-                "--sub-format",
-                "json3",
-                "--skip-download",
-                "-o",
-                str(captions_dir / "%(id)s.%(ext)s"),
-                item.url,
-            ]
-        )
+        try:
+            run(
+                yt_dlp_command()
+                + yt_dlp_extra_args()
+                + [
+                    "--write-auto-subs",
+                    "--write-subs",
+                    "--sub-langs",
+                    "en.*",
+                    "--sub-format",
+                    "json3",
+                    "--skip-download",
+                    "-o",
+                    str(captions_dir / "%(id)s.%(ext)s"),
+                    item.url,
+                ]
+            )
+        except subprocess.CalledProcessError as exc:
+            print(
+                f"warning: caption download failed for {item.video_id} "
+                f"(rc={exc.returncode}); captions are optional unless "
+                f"--transcript-source youtube-auto is used",
+                flush=True,
+            )
     return audio_path
 
 
@@ -253,7 +277,7 @@ def fetch_video_info(item: PlaylistItem, item_dir: Path, force: bool) -> dict[st
     if info_path.exists() and not force:
         return json.loads(info_path.read_text(encoding="utf-8"))
 
-    command = yt_dlp_command() + ["--skip-download", "--dump-json", item.url]
+    command = yt_dlp_command() + yt_dlp_extra_args() + ["--skip-download", "--dump-json", item.url]
     print("+ " + " ".join(command) + f" > {info_path}", flush=True)
     result = subprocess.run(command, cwd=REPO_ROOT, check=True, capture_output=True, text=True)
     info_path.write_text(result.stdout, encoding="utf-8")
