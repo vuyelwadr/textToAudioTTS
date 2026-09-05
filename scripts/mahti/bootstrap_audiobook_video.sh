@@ -66,7 +66,7 @@ ensure_audiobook_video_venv() {
 bootstrap_audiobook_video() {
     ensure_audiobook_video_venv
 
-    python -m pip install faster-whisper pillow numpy soundfile imageio-ffmpeg
+    python -m pip install faster-whisper pillow numpy soundfile imageio-ffmpeg matplotlib openai-whisper
 
     python - <<'PY'
 import os

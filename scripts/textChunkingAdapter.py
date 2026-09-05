@@ -52,6 +52,13 @@ class WebTTSChunker:
         # Clause separators for better chunking
         self.clause_separators = r"[;,:]"
 
+        # Sentinel marking a real paragraph break (blank line in the source).
+        # Inserted before any other newline handling so it survives regardless
+        # of whether the paragraph happens to end mid-sentence or not, then
+        # used by chunk_text_optimized() to prefer paragraph-aligned chunk
+        # boundaries and to restore visible paragraph breaks in chunk text.
+        self.PARAGRAPH_MARKER = " "
+
     def normalize_text(self, text: str) -> str:
         """
         Normalize text for better chunking and TTS processing
@@ -62,11 +69,13 @@ class WebTTSChunker:
         Returns:
             Normalized text
         """
-        # Replace multiple newlines with paragraph breaks
-        text = re.sub(r"\n\s*\n", "\n\n", text)
+        # Mark real paragraph breaks (blank line) with a sentinel before any
+        # other newline handling, so genuine paragraph boundaries can be found
+        # later regardless of where sentence-ending punctuation happens to fall.
+        text = re.sub(r"[ \t]*\n[ \t]*\n[ \t\n]*", self.PARAGRAPH_MARKER, text)
 
-        # Replace single newlines with spaces (join broken sentences)
-        text = re.sub(r"(?<![.!?])\n", " ", text)
+        # Any remaining newlines are just line-wraps inside a paragraph; join them.
+        text = re.sub(r"\n", " ", text)
 
         # Clean up excessive whitespace
         text = re.sub(r" +", " ", text)
@@ -75,7 +84,22 @@ class WebTTSChunker:
         text = re.sub(r"\s+([.!?])", r"\1", text)
         text = re.sub(r"([;,:])\s+", r"\1 ", text)
 
-        return text.strip()
+        # Tidy whitespace directly around the paragraph marker itself
+        text = re.sub(r"\s*" + self.PARAGRAPH_MARKER + r"\s*", self.PARAGRAPH_MARKER, text)
+
+        return text.strip(self.PARAGRAPH_MARKER + " \t\n")
+
+    def find_paragraph_boundaries(self, text: str) -> List[int]:
+        """
+        Find positions right after each paragraph-marker sentinel.
+
+        Args:
+            text: Normalized text (already containing PARAGRAPH_MARKER)
+
+        Returns:
+            List of character positions where a paragraph ends
+        """
+        return [m.end() for m in re.finditer(self.PARAGRAPH_MARKER, text)]
 
     def find_sentence_boundaries(self, text: str) -> List[int]:
         """
@@ -114,7 +138,13 @@ class WebTTSChunker:
             boundaries.append(match.end())
         return boundaries
 
-    def create_chunk(self, text: str, chunk_id: int, total_chunks: int) -> Dict:
+    def create_chunk(
+        self,
+        text: str,
+        chunk_id: int,
+        total_chunks: int,
+        ends_at_paragraph: bool = False,
+    ) -> Dict:
         """
         Create a chunk dictionary with metadata
 
@@ -122,10 +152,19 @@ class WebTTSChunker:
             text: Text content for the chunk
             chunk_id: Sequential ID of the chunk
             total_chunks: Total number of chunks
+            ends_at_paragraph: Whether this chunk's boundary lands on a real
+                paragraph break (used downstream to insert a pause between
+                this chunk's audio and the next one)
 
         Returns:
             Chunk dictionary with metadata
         """
+        # Restore any paragraph breaks that fall *inside* this chunk (when
+        # several short paragraphs fit in one chunk) as real blank lines, so
+        # the saved chunk text still shows paragraph structure for video
+        # rendering and gives the TTS model a natural pacing cue.
+        text = text.replace(self.PARAGRAPH_MARKER, "\n\n")
+
         # Create a unique hash for the chunk content
         content_hash = hashlib.md5(text.encode("utf-8")).hexdigest()[:8]
 
@@ -146,6 +185,7 @@ class WebTTSChunker:
             "content_hash": content_hash,
             "created_at": datetime.now().isoformat(),
             "total_chunks": total_chunks,
+            "ends_at_paragraph": ends_at_paragraph,
         }
 
     def chunk_text_optimized(self, text: str) -> List[Dict]:
@@ -166,14 +206,12 @@ class WebTTSChunker:
 
         if len(normalized_text) <= self.max_chunk_size:
             print("Text is small enough for a single chunk")
-            return [self.create_chunk(normalized_text, 0, 1)]
+            return [self.create_chunk(normalized_text, 0, 1, ends_at_paragraph=True)]
 
         # Find all splitting points
         sentence_boundaries = self.find_sentence_boundaries(normalized_text)
         clause_boundaries = self.find_clause_boundaries(normalized_text)
-
-        # Combine and sort all boundaries
-        all_boundaries = sorted(set(sentence_boundaries + clause_boundaries))
+        paragraph_boundaries = self.find_paragraph_boundaries(normalized_text)
 
         chunks = []
         start_pos = 0
@@ -187,16 +225,27 @@ class WebTTSChunker:
             if ideal_end >= len(normalized_text):
                 chunk_text = normalized_text[start_pos:].strip()
                 if chunk_text:
-                    chunks.append(self.create_chunk(chunk_text, chunk_id, None))
+                    chunks.append(self.create_chunk(chunk_text, chunk_id, None, ends_at_paragraph=True))
                 break
 
             # Find the best breaking point before or at ideal_end
             best_break = None
+            ends_at_paragraph = False
 
-            # Look for sentence boundaries first (preferred)
-            for boundary in sentence_boundaries:
-                if start_pos < boundary <= ideal_end:
+            # Prefer a real paragraph break nearest to (but not past) ideal_end,
+            # so chunk boundaries line up with paragraph edges whenever the
+            # size budget allows it -- this is what lets us insert a natural
+            # pause between chunks that fall on a paragraph boundary.
+            for boundary in paragraph_boundaries:
+                if start_pos + self.min_chunk_size <= boundary <= ideal_end:
                     best_break = boundary
+                    ends_at_paragraph = True
+
+            # Otherwise fall back to sentence boundaries (preferred over clause)
+            if best_break is None:
+                for boundary in sentence_boundaries:
+                    if start_pos < boundary <= ideal_end:
+                        best_break = boundary
 
             # If no sentence boundary found, look for clause boundaries
             if best_break is None:
@@ -214,11 +263,13 @@ class WebTTSChunker:
                         best_break = space_pos
 
             # Extract the chunk
-            chunk_text = normalized_text[start_pos:best_break].strip()
+            chunk_text = normalized_text[start_pos:best_break].strip(self.PARAGRAPH_MARKER + " \t\n")
 
             # Only create chunk if it meets minimum size requirements
             if len(chunk_text) >= self.min_chunk_size:
-                chunks.append(self.create_chunk(chunk_text, chunk_id, None))
+                chunks.append(
+                    self.create_chunk(chunk_text, chunk_id, None, ends_at_paragraph=ends_at_paragraph)
+                )
                 chunk_id += 1
 
             start_pos = best_break
@@ -289,6 +340,7 @@ class WebTTSChunker:
                 "estimated_duration_seconds": chunk["estimated_duration_seconds"],
                 "content_hash": chunk["content_hash"],
                 "created_at": chunk["created_at"],
+                "ends_at_paragraph": chunk.get("ends_at_paragraph", False),
             }
             manifest["chunks"].append(chunk_info)
 

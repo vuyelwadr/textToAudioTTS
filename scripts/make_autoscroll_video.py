@@ -206,6 +206,23 @@ def load_chunk_duration_manifest_entries(manifest_path: Path) -> list[tuple[int,
     return sorted(entries, key=lambda item: item[0])
 
 
+def load_chunk_paragraph_flags(manifest_path: Path) -> dict[int, bool]:
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    chunks = payload.get("chunks") if isinstance(payload, dict) else None
+    if not isinstance(chunks, list):
+        raise RuntimeError(f"Chunk manifest is missing a chunks list: {manifest_path}")
+
+    flags: dict[int, bool] = {}
+    for item in chunks:
+        if not isinstance(item, dict):
+            continue
+        raw_id = item.get("chunk_id", item.get("chunk_index"))
+        if raw_id is None:
+            continue
+        flags[int(raw_id)] = bool(item.get("ends_at_paragraph", False))
+    return flags
+
+
 def load_chunk_audio_path_entries(chunk_dir: Path) -> list[tuple[int, Path]]:
     chunk_paths: list[tuple[int, Path]] = []
     for path in chunk_dir.iterdir():
@@ -653,12 +670,18 @@ def _align_chunk_asr_shard(
 
 
 def is_heading_block(text: str) -> bool:
+    """Return whether a block should be *styled* as a heading.
+
+    Styling is intentionally broader than chapter detection: short all-caps
+    source headings may still get the heading font, but they must not create
+    timeline chapter pauses.
+    """
     stripped = text.strip()
     if not stripped:
         return False
     if stripped.startswith("#"):
         return True
-    if re.match(r"^(chapter|part|section)\b", stripped, re.IGNORECASE):
+    if re.match(r"^(chapter|part|section)\b", stripped, re.IGNORECASE) and len(stripped.split()) <= 10:
         return True
     if re.search(r"\bWAR IS PEACE\b|\bFREEDOM IS SLAVERY\b|\bIGNORANCE IS STRENGTH\b", stripped):
         return False
@@ -666,6 +689,23 @@ def is_heading_block(text: str) -> bool:
         return False
     words = stripped.split()
     return len(words) <= 10 and stripped.upper() == stripped and any(char.isalpha() for char in stripped)
+
+
+def is_chapter_heading_block(text: str) -> bool:
+    """Return whether a block is a real chapter boundary.
+
+    Do NOT treat arbitrary short ALL-CAPS blocks as chapters. That old
+    heuristic turned title-page fragments, roman numerals and essay headings
+    into hundreds of fake chapters and injected seconds of silence at each one.
+    Markdown headings are explicit structure and are therefore authoritative;
+    plain-text PART/CHAPTER headings remain supported for books such as 1984.
+    """
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if re.match(r"^#{1,6}\s+\S", stripped):
+        return True
+    return bool(re.match(r"^(?:part|chapter)\b", stripped, re.IGNORECASE) and len(stripped.split()) <= 14)
 
 
 def parse_blocks(text: str) -> list[Block]:
@@ -771,11 +811,12 @@ def build_chapters(block_spans: list[tuple[int, int, Block]]) -> list[Chapter]:
     current_chapter: Chapter | None = None
 
     for start_offset, end_offset, block in block_spans:
-        if block.kind == "heading" or current_chapter is None:
+        chapter_boundary = is_chapter_heading_block(block.source_text)
+        if chapter_boundary or current_chapter is None:
             if current_chapter is not None:
                 chapters.append(current_chapter)
 
-            title = block.text if block.kind == "heading" else f"Section {len(chapters) + 1}"
+            title = block.text if chapter_boundary else f"Section {len(chapters) + 1}"
             current_chapter = Chapter(
                 index=len(chapters),
                 title=title,
@@ -829,6 +870,9 @@ def build_chunk_timeline(
     chapter_end_hold: float,
     chapter_transition: float,
     chapter_start_hold: float,
+    *,
+    paragraph_pause_after: dict[int, bool] | None = None,
+    paragraph_pause_seconds: float = 0.0,
 ) -> tuple[list[ChunkTiming], list[ChapterPause], float]:
     if not (len(chunk_indices) == len(chunk_spans) == len(chunk_durations)):
         raise RuntimeError("Chunk indices, spans, and durations must have matching lengths")
@@ -871,6 +915,12 @@ def build_chunk_timeline(
             )
         )
         cursor = chunk_end_time
+        if (
+            paragraph_pause_after
+            and paragraph_pause_after.get(chunk_index, False)
+            and chunk_index != chunk_indices[-1]
+        ):
+            cursor += max(0.0, paragraph_pause_seconds)
         previous_chapter_index = chapter_index
 
     return chunk_timings, chapter_pauses, cursor
@@ -1089,22 +1139,26 @@ def build_chapter_pause_audio(
     chapter_pauses: list[ChapterPause],
     output_path: Path,
 ) -> Path:
-    pause_by_chapter = {pause.chapter_index: pause for pause in chapter_pauses}
-    inserted_chapter_pauses: set[int] = set()
+    """Rebuild audio so it exactly follows the computed chunk timeline.
+
+    The timeline can contain both chapter holds and paragraph pauses. The old
+    implementation inserted only chapter holds, silently deleting paragraph
+    pacing whenever a chapter-paused video audio track was reconstructed.
+    """
+    del chapter_pauses  # pauses are already encoded in chunk_timings.start_time
     audio_segments: list[np.ndarray] = []
     sample_rate: int | None = None
     template_audio: np.ndarray | None = None
+    assembled_seconds = 0.0
 
     for chunk_timing in chunk_timings:
-        chapter_pause = pause_by_chapter.get(chunk_timing.chapter_index)
-        if chapter_pause and chunk_timing.chapter_index not in inserted_chapter_pauses:
-            if sample_rate is None or template_audio is None:
-                raise RuntimeError("Cannot insert chapter pauses before determining the audio format")
-            pause_duration = chapter_pause.chapter_audio_start - chapter_pause.gap_start
-            audio_segments.append(make_silence(pause_duration, sample_rate, template_audio))
-            inserted_chapter_pauses.add(chunk_timing.chapter_index)
+        chunk_paths = segment_groups.get(chunk_timing.chunk_index)
+        if not chunk_paths:
+            raise RuntimeError(f"Missing audio segments for chunk {chunk_timing.chunk_index}")
 
-        for segment_path in segment_groups[chunk_timing.chunk_index]:
+        # Read the first chunk before inserting any gap so we know its format.
+        loaded_segments: list[np.ndarray] = []
+        for segment_path in chunk_paths:
             audio_data, segment_sample_rate = sf.read(segment_path)
             if sample_rate is None:
                 sample_rate = segment_sample_rate
@@ -1112,12 +1166,25 @@ def build_chapter_pause_audio(
                 raise RuntimeError(
                     f"Segment {segment_path} uses sample rate {segment_sample_rate}, expected {sample_rate}"
                 )
-
             template_audio = audio_data
+            loaded_segments.append(audio_data)
+
+        assert sample_rate is not None and template_audio is not None
+        gap_duration = chunk_timing.start_time - assembled_seconds
+        if gap_duration > 0.0005:
+            audio_segments.append(make_silence(gap_duration, sample_rate, template_audio))
+            assembled_seconds += gap_duration
+        elif gap_duration < -0.02:
+            raise RuntimeError(
+                f"Chunk timeline overlaps assembled audio by {-gap_duration:.3f}s at chunk {chunk_timing.chunk_index}"
+            )
+
+        for audio_data in loaded_segments:
             audio_segments.append(audio_data)
+            assembled_seconds += len(audio_data) / sample_rate
 
     if not audio_segments or sample_rate is None:
-        raise RuntimeError("No audio segments were available to assemble a chapter-paused track")
+        raise RuntimeError("No audio segments were available to assemble a timeline-aligned track")
 
     combined_audio = np.concatenate(audio_segments, axis=0)
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1696,8 +1763,6 @@ def build_document_image(layout_blocks: list[LayoutBlock], width: int, total_hei
         font = item.font
 
         if block.kind == "heading":
-            line_y = block.top_y - 18
-            draw.line((left_margin, line_y, width - left_margin, line_y), fill=(112, 77, 44, 90), width=3)
             fill = (59, 39, 24, 255)
         else:
             fill = (43, 31, 22, 255)
@@ -2071,6 +2136,17 @@ def parse_args() -> argparse.Namespace:
         type=Path,
         help="JSON manifest with exact chunk_index/duration_seconds pairs for --chunk-text-dir",
     )
+    parser.add_argument(
+        "--chunk-manifest",
+        type=Path,
+        help="Chunker manifest containing ends_at_paragraph metadata for exact pause timing",
+    )
+    parser.add_argument(
+        "--paragraph-pause-seconds",
+        type=float,
+        default=0.0,
+        help="Silence inserted after chunk boundaries marked ends_at_paragraph in --chunk-manifest",
+    )
     parser.add_argument("--output", required=True, type=Path, help="Output MP4 path")
     parser.add_argument("--width", type=int, default=1920, help="Viewport width")
     parser.add_argument("--height", type=int, default=1080, help="Viewport height")
@@ -2194,6 +2270,9 @@ def main() -> int:
     if args.chunk_duration_manifest is not None and not args.chunk_duration_manifest.exists():
         print(f"Chunk duration manifest not found: {args.chunk_duration_manifest}", file=sys.stderr)
         return 1
+    if args.chunk_manifest is not None and not args.chunk_manifest.exists():
+        print(f"Chunk manifest not found: {args.chunk_manifest}", file=sys.stderr)
+        return 1
     if args.chunk_audio_dir is not None and args.chunk_duration_manifest is not None:
         print("Use either --chunk-audio-dir or --chunk-duration-manifest, not both", file=sys.stderr)
         return 1
@@ -2209,6 +2288,7 @@ def main() -> int:
     else:
         chunk_audio_entries = None
     chunk_audio_path_entries = load_chunk_audio_path_entries(args.chunk_audio_dir) if args.chunk_audio_dir is not None else None
+    paragraph_pause_after = load_chunk_paragraph_flags(args.chunk_manifest) if args.chunk_manifest is not None else {}
     ordered_chunk_indices: list[int] | None = None
     chunk_texts: list[str] | None = None
     chunk_durations: list[float] | None = None
@@ -2261,6 +2341,8 @@ def main() -> int:
                 args.chapter_end_hold,
                 args.chapter_transition,
                 args.chapter_start_hold,
+                paragraph_pause_after=paragraph_pause_after,
+                paragraph_pause_seconds=args.paragraph_pause_seconds,
             )
             exact_timing_payload = {
                 "segment_groups": segment_groups,
@@ -2290,6 +2372,8 @@ def main() -> int:
                 chapter_end_hold,
                 chapter_transition,
                 chapter_start_hold,
+                paragraph_pause_after=paragraph_pause_after,
+                paragraph_pause_seconds=args.paragraph_pause_seconds,
             )
             segment_groups: dict[int, list[Path]] = {}
             if chunk_audio_path_entries is not None:

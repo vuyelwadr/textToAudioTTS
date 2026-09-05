@@ -6,6 +6,7 @@ This folder wires heavyweight external TTS stacks into this repo so they can be 
 
 - `orpheus`
 - `fish-speech`
+- `fish-s2pro`
 - `f5-tts`
 - `xtts`
 - `gpt-sovits`
@@ -220,6 +221,7 @@ The `run_model.slurm` script expects the first positional argument to be one of 
 
 - `orpheus`: runner uses the repo-local `orpheus_tts_pypi` package path instead of trusting the published wheel, because the repo README explicitly calls out fixes that may not yet be on PyPI. The bootstrap and runner now default to `canopylabs/orpheus-3b-0.1-ft`.
 - `fish-speech`: runner uses `--prompt-audio` and `--prompt-text` directly against `fish_speech/models/text2semantic/inference.py`, so it does not rely on a web server or space wrapper.
+- `fish-s2pro`: dedicated wiring for the `fishaudio/s2-pro` checkpoint (Fish Audio Research License; free for research/non-commercial use, no HF gating encountered) using its own isolated `fish-s2pro` venv, but reusing the same `fish-speech` GitHub checkout and downloaded checkpoint directory as `fish-speech` above since it is the same upstream artifact. `run_fish_s2pro.py` matches the flat `--reference-audio`/`--reference-text-file`/`--input`/`--output`/`--device` CLI convention used by `faster-qwen3-tts`.
 - `f5-tts`: if you leave reference text empty, F5-TTS transcribes it automatically. If you want to pin the transcript, pass `--reference-text` or `--reference-text-file`.
 - `xtts`: simplest path here; only needs text plus a reference wav.
 - `gpt-sovits`: runner writes temporary reference and target text files and shells into upstream `GPT_SoVITS/inference_cli.py`. English defaults are mapped to the CLI’s Chinese language labels, and the upstream stack expects a roughly 3-10 second reference clip.

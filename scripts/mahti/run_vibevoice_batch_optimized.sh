@@ -32,7 +32,7 @@ AUDIOBOOK_WORK_DIR="$MAHTI_WORK_ROOT/generated/audiobooks-half_of_a_yellow_sun-f
 INPUT_DIR="$AUDIOBOOK_WORK_DIR/chunks"
 OUTPUT_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/chunks"
 LOG_DIR="$AUDIOBOOK_WORK_DIR/vibevoice_realtime/logs"
-VIBEVOICE_WORKERS="${VIBEVOICE_WORKERS:-1}"
+VIBEVOICE_WORKERS="${VIBEVOICE_WORKERS:-auto}"
 
 python scripts/mahti/run_vibevoice_batch_optimized.py \
     --input-dir "$INPUT_DIR" \
@@ -42,7 +42,6 @@ python scripts/mahti/run_vibevoice_batch_optimized.py \
     --speaker "en-Mike_man" \
     --cfg-scale 1.7 \
     --ddpm-steps 8 \
-    --dtype fp32 \
     --workers "$VIBEVOICE_WORKERS" \
     --resume
 

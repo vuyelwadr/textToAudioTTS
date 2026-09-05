@@ -14,7 +14,8 @@ For live run status, see `RUNNING_STATUS.md`.
 
 ## Main paths
 
-- `library/` - source text, including `library/halfOfAYellowSun/half_of_a_yellow_sun.txt`
+- `library/` - per-book source text + YouTube audiobook outputs, e.g. `library/schopenhauer_parerga/`, `library/tolstoy/`, `library/schopenhauer_kallipolis/`
+- `tasks/` - per-batch playlists/metadata (e.g. `tasks/schopenhauer_kallipolis_2026-09-05/`)
 - `scripts/build_chunked_audiobook.py` - core chunker, batch runner, and WAV joiner
 - `scripts/mahti/` - CSC bootstrap scripts, runners, and cluster-specific helpers
 - `monitor_tts_progress.sh` - live Puhti/Mahti progress monitor
@@ -213,6 +214,59 @@ Full-book runs now default to two guardrails before the join/video steps:
 The summary JSON records `effective_input` when sanitization changes the source text, and the video runner prefers that cleaned input plus any corrected chunk text directory.
 
 For Qwen full-book runs, keep chunk sizes conservative. The production wrapper default is `CHUNK_SIZE=2200` and refuses values above `2600` unless `ALLOW_LARGE_QWEN_CHUNKS=1` is set for a measured experiment. Larger chunks can hit Qwen's fixed output ceiling and produce WAVs that sound valid but cover only part of the requested chunk. The chunk audit catches this as `truncated_current_chunk`, and any run with that status must be relaunched from a fresh output root with smaller chunks.
+
+## YouTube audiobook flow (human-narration reading videos)
+
+For works that already have good human-narrated readings on YouTube (e.g. Kallipolis Radio), the fastest path to a synced scrolling-text video is to use the narration as the audio and derive the on-screen text from a `faster-whisper` transcript of that audio (so the text always matches the voice). One MP4 is produced per YouTube video, which makes it trivial to deliver one video per essay/chapter.
+
+Pipeline: `scripts/process_youtube_hoys_audiobook.py` (resumable stage by stage):
+
+1. download best audio + metadata (chapters) with `yt-dlp`,
+2. convert to 16 kHz mono WAV,
+3. transcribe with `faster-whisper` (`small.en` by default) and write a timestamped transcript,
+4. split the audio/transcript into paragraph-ish ~60 s chunks,
+5. render each item with `scripts/make_autoscroll_video.py` (active red line, ASR word timing).
+
+Usage (per-essay output under `library/<book>/<slug>/..._neuralsurfer.mp4`):
+
+```bash
+# 1) snapshot the playlist metadata first
+yt-dlp --flat-playlist -J "<playlist-url>" > tasks/<book>_<date>/playlist_raw.json
+# 2) build tasks/<book>_<date>/playlist.json (entries: id, title, duration) -
+#    keep titles short; the entry slug becomes the output folder name
+# 3) render the essays you want; --indices is 1-based playlist order
+python scripts/process_youtube_hoys_audiobook.py \
+  --playlist-json tasks/schopenhauer_kallipolis_2026-09-05/playlist.json \
+  --output-root library/schopenhauer_kallipolis \
+  --indices 1-2 --render --use-youtube-chapters --chunk-seconds 60
+```
+
+Current Schopenhauer playlist metadata (30 Kallipolis readings, ~19 h): `tasks/schopenhauer_kallipolis_2026-09-05/playlist.json`.
+
+Speed / GPU knobs:
+
+- `--transcript-device cuda --transcript-compute-type int8` (and `--asr-device cuda`) put both whisper passes on a GPU when one exists. Defaults stay CPU.
+- Measured, `1920x1080` active-line render is roughly **real-time of the finished video** on a Colab T4 VM (`~28 fps` in, `~1.16x` of 24 fps output, `libx264 veryfast crf26`) and `faster-whisper small.en int8` runs about **3x real time on Apple-silicon CPU**. So a 1-hour essay costs ~1 hour of render plus ~2 x ~20 min of whisper; splitting long books into per-essay runs is what makes the job tractable and resumable.
+
+## Google Colab GPU (fast verification and one-off renders)
+
+The Colab MCP bridge gives a T4 (16 GB) for GPU whisper/TTS work without touching CSC:
+
+- bridge: `~/bin/colab_bridge.py`, started by `start-colab-bridge.sh` (or `-shared`), endpoint `http://127.0.0.1:18023/mcp`
+- after the Colab notebook ngrok URL changes, run `./update-colab-url.sh <ngrok-url>` from the repo root and restart the LaunchAgent
+- backend health is GET-only: `curl <ngrok-url>/health`; MCP `tools/list` shows `execute_code` + `check_health`
+- a minimal python client (JSON-RPC POST to the bridge) lives in `/tmp/sample_build/colab_driver.py` during a session; state (pip installs, HF model cache) persists between `execute_code` calls but resets when the Colab runtime disconnects
+
+Caveats learned the hard way:
+
+- **Colab's datacenter IP is bot-flagged by YouTube** (`Sign in to confirm you're not a bot`). Do YouTube downloads on the home Mac, then upload the audio (or run whisper/render there); Colab is not faster for the render itself, so for a single essay it is usually simpler to run the whole pipeline locally.
+- Renders run near real-time of the output everywhere (see measured numbers above), so "fast verification" on Colab means GPU whisper + TTS, not faster MP4 encoding.
+
+## Schopenhauer source hygiene
+
+- The original `library/schopenhauer_parerga/schopenhauer_parerga.txt` was **contaminated**: the last two of its seven volumes were actually *Moonfleet* and *Between Whiles* (113 wrong-book markers; ~43% of the file). Any TTS audiobook/video built from it is unusable past the first five Saunders volumes.
+- `scripts/fetch_schopenhauer_anthology.py` downloads the seven Gutenberg ebooks, validates identity + rejects known wrong-book markers, and writes the clean `library/schopenhauer_parerga/schopenhauer_parerga_clean.txt` (raw copies under `gutenberg_raw/`).
+- The seven volumes are the T. Bailey Saunders translation set of the essays (Art of Literature, Counsels and Maxims, Art of Controversy + papers, Studies in Pessimism, On Human Nature, The Wisdom of Life, Religion: A Dialogue and Other Essays). Prefer the Kallipolis human readings for per-essay listening videos; the clean text remains the fallback for TTS runs.
 
 ## CSC billing notes
 

@@ -103,6 +103,8 @@ def resolve_cluster_name() -> str:
                 return "puhti"
             if "mahti" in lowered:
                 return "mahti"
+            if "roihu" in lowered:
+                return "roihu"
             return lowered
 
     hostname = socket.gethostname().lower()
@@ -110,6 +112,8 @@ def resolve_cluster_name() -> str:
         return "puhti"
     if "mahti" in hostname:
         return "mahti"
+    if "roihu" in hostname:
+        return "roihu"
     return "local"
 
 

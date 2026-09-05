@@ -186,7 +186,7 @@ This is the current repo-backed shortlist for the strongest open-source or open-
 12. `Step-Audio-EditX` (3B, Apache 2.0) — CSC slot 49. Iterative speech editing; 14 emotion tags; unique capability.
 13. `Spark-TTS-0.5B` (Apache 2.0) — Local Mac or CSC slot 40. Dual local/CSC flexibility; Qwen2.5 backbone.
 14. `Zonos-v0.1-hybrid` (Zyphra Permissive) — CSC slot 45. Rich conditioning; 44 kHz; check license terms.
-15. `Inworld TTS-1` (Apache 2.0 code; free API tier) — API slot or CSC slot 52. #1 ELO on Artificial Analysis.
+15. `Inworld TTS-1` (open training code; hosted API / private on-prem) — API reference slot only for now, not CSC slot 52. #1 ELO on Artificial Analysis, but public self-host weights are not available.
 16. `FireRedTTS2` (Apache 2.0) — CSC slot 48. Long-form multi-speaker streaming; 7 languages.
 17. `Voxtral-4B-TTS` (Mistral Research) — HF Space slot 14. Low-friction HF Space path; gated weights.
 18. `Llasa-3B` (check license) — CSC slot 41. Competitive benchmarks; 1B/3B/8B variants.

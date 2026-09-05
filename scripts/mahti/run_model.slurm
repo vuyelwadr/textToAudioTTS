@@ -51,6 +51,20 @@ case "$MODEL_ID" in
         activate_python_venv "fish-speech"
         run_python "$SCRIPT_DIR/run_fish_speech.py" "$@"
         ;;
+    fish-s2pro)
+        load_pytorch_module 2.9
+        # bootstrap_fish_s2pro.sh applies this same override internally
+        # (projappl is at 100% inode utilization), but that only affects its
+        # own subshell -- the parent shell here (which calls
+        # activate_python_venv and later run_python) needs it too.
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_fish_s2pro.sh"
+        activate_python_venv "fish-s2pro"
+        run_python "$SCRIPT_DIR/run_fish_s2pro.py" "$@"
+        ;;
     f5-tts)
         load_pytorch_module 2.9
         bash "$SCRIPT_DIR/bootstrap_f5_tts.sh"
@@ -128,8 +142,48 @@ case "$MODEL_ID" in
         activate_python_venv "faster-qwen3-tts"
         run_python "$SCRIPT_DIR/run_faster_qwen3_tts.py" "$@"
         ;;
+    breeze-tts2)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_breeze_tts2.sh"
+        activate_python_venv "breeze-tts2"
+        run_python "$SCRIPT_DIR/run_breeze_tts2.py" "$@"
+        ;;
+    cosyvoice3)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_cosyvoice3.sh"
+        activate_python_venv "cosyvoice3"
+        run_python "$SCRIPT_DIR/run_cosyvoice3.py" "$@"
+        ;;
+    higgs-audio-v3)
+        load_pytorch_module 2.9
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_higgs_audio_v3.sh"
+        activate_python_venv "higgs-audio-v3"
+        run_python "$SCRIPT_DIR/run_higgs_audio_v3.py" "$@"
+        ;;
     kyutai-tts)
         load_pytorch_module 2.9
+        # /projappl/$CSC_PROJECT is at 100% inode utilization (same issue
+        # noted for fish-s2pro/step-audio-editx above), but that only affects
+        # its own subshell -- the parent shell here (which calls
+        # activate_python_venv and later run_python) needs it too, or it
+        # would look for the venv/repo under the projappl-backed default
+        # instead of where bootstrap actually put them on scratch.
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
         bash "$SCRIPT_DIR/bootstrap_kyutai_tts.sh"
         activate_python_venv "kyutai-tts"
         run_python "$SCRIPT_DIR/run_kyutai_tts.py" "$@"
@@ -190,9 +244,56 @@ case "$MODEL_ID" in
         activate_python_venv "vibevoice"
         run_python "$SCRIPT_DIR/run_vibevoice.py" "$@"
         ;;
+    step-audio-editx)
+        load_pytorch_module 2.9
+        # bootstrap_step_audio_editx.sh applies this same override internally,
+        # but that only affects its own subshell -- the parent shell here
+        # (which calls activate_python_venv and later run_python) needs it
+        # too, or it would look for the venv/repo under the projappl-backed
+        # default instead of where bootstrap actually put them on scratch.
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_EXTERNAL_ROOT="$MAHTI_WORK_ROOT/external"
+        export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_step_audio_editx.sh"
+        activate_python_venv "step-audio-editx"
+        run_python "$SCRIPT_DIR/run_step_audio_editx.py" "$@"
+        ;;
+    tada)
+        # hume-tada pins torch>=2.7.0,<2.8.0, so load pytorch/2.7 instead of
+        # the repo-wide default of 2.9 (see bootstrap_tada.sh for details).
+        load_pytorch_module 2.7
+        # bootstrap_tada.sh applies this same override internally, but that
+        # only affects its own subshell -- the parent shell here (which calls
+        # activate_python_venv and later run_python) needs it too, or it
+        # would look for the venv under the projappl-backed default instead
+        # of where bootstrap actually put it on scratch.
+        export MAHTI_ENV_ROOT="$MAHTI_WORK_ROOT/venvs"
+        export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
+        export MAHTI_LOCK_ROOT="$MAHTI_WORK_ROOT/.locks"
+        mkdir -p "$MAHTI_LOCK_ROOT"
+        bash "$SCRIPT_DIR/bootstrap_tada.sh"
+        activate_python_venv "tada"
+        run_python "$SCRIPT_DIR/run_tada.py" "$@"
+        ;;
+    inworld-tts-poc)
+        bash "$SCRIPT_DIR/bootstrap_inworld_tts.sh"
+        # shellcheck disable=SC1091
+        source "$MAHTI_EXTERNAL_ROOT/inworld-tts/.venv/bin/activate"
+        export PYTORCH_CUDA_ALLOC_CONF="${PYTORCH_CUDA_ALLOC_CONF:-expandable_segments:True}"
+        # Keep Lightning temp checkpoint files on scratch so save_checkpoint()
+        # can rename in place instead of copying multi-GB artifacts from local NVMe.
+        export TMPDIR="${MAHTI_CACHE_ROOT}/tmp"
+        export TMP="$TMPDIR"
+        export TEMP="$TMPDIR"
+        mkdir -p "$TMPDIR"
+        # The Inworld wrapper launches its own distributed srun steps for vectorization.
+        # Running the wrapper itself under srun deadlocks those inner steps on Mahti.
+        python "$SCRIPT_DIR/run_inworld_tts_poc.py" "$@"
+        ;;
     *)
         echo "unknown model id: $MODEL_ID" >&2
-        echo "expected one of: orpheus, fish-speech, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, dia, parler-tts-large, spark-tts, csm-1b, qwen3-tts, faster-qwen3-tts, kyutai-tts, moss-tts, kugelaudio-open, echo-tts, higgs-audio, chatterbox-turbo, voxtral, vibevoice" >&2
+        echo "expected one of: orpheus, fish-speech, fish-s2pro, f5-tts, xtts, gpt-sovits, openvoice-v2, omnivoice, voxcpm2, dia, parler-tts-large, spark-tts, csm-1b, qwen3-tts, faster-qwen3-tts, kyutai-tts, moss-tts, kugelaudio-open, echo-tts, higgs-audio, chatterbox-turbo, voxtral, vibevoice, tada, step-audio-editx, breeze-tts2, cosyvoice3, higgs-audio-v3, inworld-tts-poc" >&2
         exit 2
         ;;
 esac

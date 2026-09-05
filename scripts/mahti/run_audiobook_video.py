@@ -45,6 +45,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--chapter-transition", type=float, default=0.6)
     parser.add_argument("--chapter-start-hold", type=float, default=2.0)
     parser.add_argument("--chapter-audio-output", type=Path)
+    parser.add_argument("--chunk-manifest", type=Path, help="Chunk manifest carrying paragraph-boundary metadata")
+    parser.add_argument("--paragraph-pause-seconds", type=float, default=None)
     parser.add_argument("--show-active-line", action="store_true", help="Render the red progress line")
     parser.add_argument(
         "--active-line-timing",
@@ -67,7 +69,7 @@ def load_summary(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def resolve_from_summary(summary_path: Path, model_name: str) -> tuple[Path | None, Path | None, Path | None, Path]:
+def resolve_from_summary(summary_path: Path, model_name: str) -> tuple[Path | None, Path | None, Path | None, Path, Path | None, float]:
     summary = load_summary(summary_path)
     model_entry = next((item for item in summary.get("models", []) if item.get("model") == model_name), None)
     if model_entry is None:
@@ -95,7 +97,9 @@ def resolve_from_summary(summary_path: Path, model_name: str) -> tuple[Path | No
     effective_input = summary.get("effective_input") or summary.get("input")
     text_path = Path(effective_input) if effective_input else None
     audio_path = Path(model_entry["final_output"])
-    return text_path, chunk_text_dir, chunk_audio_dir, audio_path
+    manifest_path = Path(chunk_manifest) if chunk_manifest else None
+    paragraph_pause_seconds = float(summary.get("paragraph_pause_seconds", 0.0))
+    return text_path, chunk_text_dir, chunk_audio_dir, audio_path, manifest_path, paragraph_pause_seconds
 
 
 def choose_output_path(audio_path: Path, explicit_output: Path | None, show_active_line: bool) -> Path:
@@ -117,6 +121,8 @@ def build_command(
     text_path: Path | None,
     chunk_text_dir: Path | None,
     chunk_audio_dir: Path | None,
+    chunk_manifest: Path | None,
+    paragraph_pause_seconds: float,
     output_path: Path,
     args: argparse.Namespace,
 ) -> list[str]:
@@ -165,6 +171,9 @@ def build_command(
 
     if chunk_audio_dir is not None and chunk_audio_dir.exists():
         command.extend(["--chunk-audio-dir", str(chunk_audio_dir)])
+    if chunk_manifest is not None and chunk_manifest.exists():
+        command.extend(["--chunk-manifest", str(chunk_manifest)])
+        command.extend(["--paragraph-pause-seconds", str(paragraph_pause_seconds)])
     if args.chapter_audio_output is not None:
         command.extend(["--chapter-audio-output", str(args.chapter_audio_output)])
 
@@ -186,16 +195,25 @@ def main() -> int:
     text_path = args.text
     chunk_text_dir = args.chunk_text_dir
     chunk_audio_dir = args.chunk_audio_dir
+    chunk_manifest = args.chunk_manifest
+    paragraph_pause_seconds = float(args.paragraph_pause_seconds or 0.0)
     audio_path = args.audio
 
     if args.summary is not None:
-        summary_text_path, summary_chunk_text_dir, summary_chunk_audio_dir, summary_audio_path = resolve_from_summary(
-            args.summary,
-            args.model,
-        )
+        (
+            summary_text_path,
+            summary_chunk_text_dir,
+            summary_chunk_audio_dir,
+            summary_audio_path,
+            summary_chunk_manifest,
+            summary_paragraph_pause_seconds,
+        ) = resolve_from_summary(args.summary, args.model)
         text_path = text_path or summary_text_path
         chunk_text_dir = chunk_text_dir or summary_chunk_text_dir
         chunk_audio_dir = chunk_audio_dir or summary_chunk_audio_dir
+        chunk_manifest = chunk_manifest or summary_chunk_manifest
+        if args.paragraph_pause_seconds is None:
+            paragraph_pause_seconds = summary_paragraph_pause_seconds
         audio_path = audio_path or summary_audio_path
 
     if audio_path is None:
@@ -217,6 +235,8 @@ def main() -> int:
         text_path=text_path,
         chunk_text_dir=chunk_text_dir,
         chunk_audio_dir=chunk_audio_dir,
+        chunk_manifest=chunk_manifest,
+        paragraph_pause_seconds=paragraph_pause_seconds,
         output_path=output_path,
         args=args,
     )
@@ -240,6 +260,8 @@ def main() -> int:
         "text": str(text_path) if text_path else None,
         "chunk_text_dir": str(chunk_text_dir) if chunk_text_dir else None,
         "chunk_audio_dir": str(chunk_audio_dir) if chunk_audio_dir else None,
+        "chunk_manifest": str(chunk_manifest) if chunk_manifest else None,
+        "paragraph_pause_seconds": paragraph_pause_seconds,
         "output": str(output_path),
         "video_codec": args.video_codec,
         "video_crf": args.video_crf,

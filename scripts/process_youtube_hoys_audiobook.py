@@ -412,6 +412,9 @@ def transcribe_audio(
     title: str,
     model_name: str,
     force: bool,
+    device: str = "cpu",
+    compute_type: str = "int8",
+    initial_prompt: str | None = None,
 ) -> list[Segment]:
     if transcript_json.exists() and not force:
         payload = json.loads(transcript_json.read_text(encoding="utf-8"))
@@ -422,7 +425,9 @@ def transcribe_audio(
     except ImportError as exc:
         raise RuntimeError("faster-whisper is required for transcript generation") from exc
 
-    model = WhisperModel(model_name, device="cpu", compute_type="int8")
+    if initial_prompt is None:
+        initial_prompt = f"Audiobook narration. {title}"
+    model = WhisperModel(model_name, device=device, compute_type=compute_type)
     segments_iter, info = model.transcribe(
         str(wav_path),
         language="en",
@@ -430,7 +435,7 @@ def transcribe_audio(
         vad_filter=True,
         condition_on_previous_text=False,
         word_timestamps=False,
-        initial_prompt=f"Leo Tolstoy audiobook. {title}",
+        initial_prompt=initial_prompt,
     )
 
     segments: list[Segment] = []
@@ -682,11 +687,12 @@ def render_video(
     output_path: Path,
     asr_cache_dir: Path,
     force: bool,
+    asr_device: str = "cpu",
+    chapters_output: Path | None = None,
 ) -> None:
     if output_path.exists() and not force:
         return
-    run(
-        [
+    command = [
             sys.executable,
             str(REPO_ROOT / "scripts" / "make_autoscroll_video.py"),
             "--audio",
@@ -725,13 +731,15 @@ def render_video(
             "--active-line-asr-model",
             "small.en",
             "--active-line-asr-device",
-            "cpu",
+            asr_device,
             "--active-line-asr-workers",
             "auto",
             "--active-line-asr-cache-dir",
             str(asr_cache_dir),
-        ]
-    )
+    ]
+    if chapters_output is not None:
+        command += ["--chapters-output", str(chapters_output)]
+    run(command)
 
 
 def process_item(args: argparse.Namespace, item: PlaylistItem) -> dict[str, object]:
@@ -769,6 +777,9 @@ def process_item(args: argparse.Namespace, item: PlaylistItem) -> dict[str, obje
             title=item.title,
             model_name=args.transcript_model,
             force=args.force_transcript,
+            device=args.transcript_device,
+            compute_type=args.transcript_compute_type,
+            initial_prompt=args.initial_prompt,
         )
 
     transcript_txt = item_dir / f"{item.slug}Transcript.txt"
@@ -802,6 +813,7 @@ def process_item(args: argparse.Namespace, item: PlaylistItem) -> dict[str, obje
     join_chunk_audio(chunk_audio_dir, joined_audio, args.force_audio)
 
     output_path = item_dir / f"{item.slug}_neuralsurfer.mp4"
+    chapters_output = item_dir / f"{item.slug}_chapters.json"
     if args.render:
         require_free_space(args.output_root, args.min_free_gb)
         render_video(
@@ -812,7 +824,13 @@ def process_item(args: argparse.Namespace, item: PlaylistItem) -> dict[str, obje
             output_path=output_path,
             asr_cache_dir=work_dir / "asr_cache",
             force=args.force_render,
+            asr_device=args.asr_device,
+            chapters_output=chapters_output,
         )
+        if output_path.exists() and chapters_output.exists():
+            from embed_video_chapters import embed_chapters
+
+            embed_chapters(output_path, chapters_output)
 
     summary = {
         "item": asdict(item),
@@ -853,6 +871,10 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--chunk-seconds", type=float, default=60.0)
     parser.add_argument("--transcript-source", choices=("whisper", "youtube-auto"), default="whisper")
     parser.add_argument("--transcript-model", default="small.en")
+    parser.add_argument("--transcript-device", default="cpu", help="faster-whisper device for the full-audio transcript (cpu|cuda)")
+    parser.add_argument("--transcript-compute-type", default="int8", help="faster-whisper compute type (int8 for cpu, float16 for cuda)")
+    parser.add_argument("--asr-device", default="cpu", help="device for the per-chunk active-line ASR inside make_autoscroll_video.py")
+    parser.add_argument("--initial-prompt", default=None, help="optional whisper initial prompt; default 'Audiobook narration. <title>'")
     parser.add_argument("--min-free-gb", type=float, default=8.0)
     parser.add_argument("--use-youtube-chapters", action="store_true")
     parser.add_argument(

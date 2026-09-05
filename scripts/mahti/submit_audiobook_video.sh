@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "usage: scripts/mahti/submit_audiobook_video.sh [--cluster auto|mahti|puhti] [--mode smoke|full] [--resource-mode gpu|cpu] [--account <project>] [submit options...] [-- runner args...]" >&2
+    echo "usage: scripts/mahti/submit_audiobook_video.sh [--cluster auto|mahti|puhti|roihu] [--mode smoke|full] [--resource-mode gpu|cpu] [--account <project>] [submit options...] [-- runner args...]" >&2
     exit 2
 fi
 
@@ -22,6 +22,10 @@ detect_cluster_name() {
     fi
     if [[ "$raw_name" == *mahti* ]]; then
         printf '%s\n' "mahti"
+        return
+    fi
+    if [[ "$raw_name" == *roihu* ]]; then
+        printf '%s\n' "roihu"
         return
     fi
 
@@ -104,14 +108,14 @@ if [[ "$CLUSTER" == "auto" ]]; then
 fi
 
 case "$CLUSTER" in
-    mahti|puhti)
+    mahti|puhti|roihu)
         ;;
     local)
         CLUSTER="mahti"
         ;;
     *)
         echo "unknown cluster: $CLUSTER" >&2
-        echo "expected auto, mahti, or puhti" >&2
+        echo "expected auto, mahti, puhti, or roihu" >&2
         exit 2
         ;;
 esac
@@ -125,6 +129,10 @@ case "$MODE" in
                     puhti)
                         PARTITION="small"
                         CPUS="10"
+                        ;;
+                    roihu)
+                        PARTITION="small"
+                        CPUS="16"
                         ;;
                     *)
                         PARTITION="small"
@@ -140,6 +148,11 @@ case "$MODE" in
                         PARTITION="gputest"
                         CPUS="10"
                         GRES="gpu:v100:1"
+                        ;;
+                    roihu)
+                        PARTITION="gputest"
+                        CPUS="32"
+                        GRES="gpu:gh200:1"
                         ;;
                     *)
                         PARTITION="gputest"
@@ -164,6 +177,10 @@ case "$MODE" in
                         PARTITION="small"
                         CPUS="20"
                         ;;
+                    roihu)
+                        PARTITION="small"
+                        CPUS="32"
+                        ;;
                     *)
                         PARTITION="small"
                         CPUS="32"
@@ -178,6 +195,11 @@ case "$MODE" in
                         PARTITION="gpu"
                         CPUS="20"
                         GRES="gpu:v100:2"
+                        ;;
+                    roihu)
+                        PARTITION="gpumedium"
+                        CPUS="32"
+                        GRES="gpu:gh200:2"
                         ;;
                     *)
                         PARTITION="gpusmall"

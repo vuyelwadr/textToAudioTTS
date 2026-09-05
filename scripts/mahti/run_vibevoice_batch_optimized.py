@@ -205,11 +205,36 @@ def _resolve_worker_count(requested: int | None, resolved_device: str) -> int:
         return 1
 
     try:
+        total_memory_gib = torch.cuda.get_device_properties(0).total_memory / (1024**3)
         major, _minor = torch.cuda.get_device_capability()
     except Exception:
         return 1
 
-    return 4 if major >= 8 else 1
+    if total_memory_gib >= 70:
+        return 4
+    if total_memory_gib >= 38:
+        return 3 if major >= 8 else 2
+    if total_memory_gib >= 28:
+        return 2
+    return 1
+
+
+def _resolve_runtime_dtype(dtype: str | None, resolved_device: str):
+    if dtype is not None:
+        return resolve_torch_dtype(dtype)
+
+    if resolved_device != "cuda" or not torch.cuda.is_available():
+        return resolve_torch_dtype(dtype)
+
+    try:
+        major, _minor = torch.cuda.get_device_capability()
+    except Exception:
+        return resolve_torch_dtype(dtype)
+
+    # V100 + SDPA has been more stable with fp32, while A100 can use bf16 safely.
+    if major < 8:
+        return torch.float32
+    return resolve_torch_dtype(dtype)
 
 
 def _shard_work_items(
@@ -639,7 +664,7 @@ def process_chunk_batch(
         print(f"  📁 Output directory: {output_dir_path}")
         return completed, failed
 
-    resolved_dtype = resolve_torch_dtype(dtype)
+    resolved_dtype = _resolve_runtime_dtype(dtype, resolved_device)
     resolved_attn = resolve_attn_implementation(attn_implementation)
     selected_worker_count = _resolve_worker_count(worker_count, resolved_device)
     print(f"Selected worker count: {selected_worker_count}")

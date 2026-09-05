@@ -26,6 +26,12 @@ load_pytorch_module 2.9
 ensure_python_venv "kyutai-tts"
 activate_python_venv "kyutai-tts"
 
+# The xet fast-transfer protocol issues one API call per chunk, which blows
+# through HF's 1000-requests/5-minutes quota on a large multi-file snapshot
+# download (moshi's TTS repo + the sizeable voices repo). Force plain HTTP
+# downloads instead, which use far fewer requests and avoid that quota.
+export HF_HUB_DISABLE_XET=1
+
 python -m pip install --no-deps "moshi==0.2.11"
 python -m pip install \
 	"aiohttp<3.12,>=3.10.5" \

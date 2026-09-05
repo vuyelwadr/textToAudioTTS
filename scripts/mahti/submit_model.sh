@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if [[ $# -lt 1 ]]; then
-    echo "usage: scripts/mahti/submit_model.sh <model-id> [--cluster auto|mahti|puhti] [--mode smoke|full] [submit options...] [-- runner args...]" >&2
+    echo "usage: scripts/mahti/submit_model.sh <model-id> [--cluster auto|mahti|puhti|roihu] [--mode smoke|full] [submit options...] [-- runner args...]" >&2
     exit 2
 fi
 
@@ -27,6 +27,10 @@ detect_cluster_name() {
         printf '%s\n' "mahti"
         return
     fi
+    if [[ "$raw_name" == *roihu* ]]; then
+        printf '%s\n' "roihu"
+        return
+    fi
 
     printf '%s\n' "local"
 }
@@ -35,6 +39,7 @@ resolve_runtime() {
     case "$1" in
         orpheus) printf '%s\n' "01:00:00" ;;
         fish-speech) printf '%s\n' "02:00:00" ;;
+        fish-s2pro) printf '%s\n' "03:00:00" ;;
         f5-tts) printf '%s\n' "01:00:00" ;;
         xtts) printf '%s\n' "02:00:00" ;;
         gpt-sovits) printf '%s\n' "02:30:00" ;;
@@ -47,6 +52,9 @@ resolve_runtime() {
         csm-1b) printf '%s\n' "02:00:00" ;;
         qwen3-tts) printf '%s\n' "03:00:00" ;;
         faster-qwen3-tts) printf '%s\n' "02:00:00" ;;
+        breeze-tts2) printf '%s\n' "02:00:00" ;;
+        cosyvoice3) printf '%s\n' "02:00:00" ;;
+        higgs-audio-v3) printf '%s\n' "03:00:00" ;;
         kyutai-tts) printf '%s\n' "01:30:00" ;;
         moss-tts) printf '%s\n' "02:00:00" ;;
         kugelaudio-open) printf '%s\n' "03:00:00" ;;
@@ -55,6 +63,8 @@ resolve_runtime() {
         chatterbox-turbo) printf '%s\n' "01:00:00" ;;
         voxtral) printf '%s\n' "03:00:00" ;;
         vibevoice) printf '%s\n' "02:00:00" ;;
+        step-audio-editx) printf '%s\n' "02:00:00" ;;
+        inworld-tts-poc) printf '%s\n' "04:00:00" ;;
         *)
             echo "unknown model id: $1" >&2
             exit 2
@@ -74,6 +84,11 @@ resolve_mem() {
         chatterbox-turbo) printf '%s\n' "16G" ;;
         voxtral) printf '%s\n' "48G" ;;
         vibevoice) printf '%s\n' "24G" ;;
+        step-audio-editx) printf '%s\n' "32G" ;;
+        breeze-tts2) printf '%s\n' "32G" ;;
+        cosyvoice3) printf '%s\n' "32G" ;;
+        higgs-audio-v3) printf '%s\n' "48G" ;;
+        inworld-tts-poc) printf '%s\n' "48G" ;;
         *) printf '%s\n' "" ;;
     esac
 }
@@ -144,14 +159,14 @@ if [[ "$CLUSTER" == "auto" ]]; then
 fi
 
 case "$CLUSTER" in
-    mahti|puhti)
+    mahti|puhti|roihu)
         ;;
     local)
         CLUSTER="mahti"
         ;;
     *)
         echo "unknown cluster: $CLUSTER" >&2
-        echo "expected auto, mahti, or puhti" >&2
+        echo "expected auto, mahti, puhti, or roihu" >&2
         exit 2
         ;;
 esac
@@ -164,6 +179,11 @@ case "$MODE" in
                 PARTITION="gputest"
                 CPUS="10"
                 GRES="gpu:v100:1"
+                ;;
+            roihu)
+                PARTITION="gputest"
+                CPUS="32"
+                GRES="gpu:gh200:1"
                 ;;
             *)
                 PARTITION="gputest"
@@ -179,6 +199,11 @@ case "$MODE" in
                 PARTITION="gpu"
                 CPUS="10"
                 GRES="gpu:v100:1"
+                ;;
+            roihu)
+                PARTITION="gpumedium"
+                CPUS="32"
+                GRES="gpu:gh200:1"
                 ;;
             *)
                 PARTITION="gpusmall"

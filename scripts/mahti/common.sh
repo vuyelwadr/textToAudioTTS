@@ -60,6 +60,10 @@ detect_cluster_name() {
         printf '%s\n' "mahti"
         return
     fi
+    if [[ "$raw_name" == *roihu* ]]; then
+        printf '%s\n' "roihu"
+        return
+    fi
 
     printf '%s\n' "local"
 }
@@ -103,7 +107,16 @@ export MAHTI_WORK_ROOT="${MAHTI_WORK_ROOT:-${CSC_HEAVY_WORK_ROOT:-$DEFAULT_WORK_
 export CSC_HEAVY_WORK_ROOT="$MAHTI_WORK_ROOT"
 export MAHTI_EXTERNAL_ROOT="${MAHTI_EXTERNAL_ROOT:-${CSC_EXTERNAL_ROOT:-$MAHTI_PROJECT_ROOT/external}}"
 export CSC_EXTERNAL_ROOT="$MAHTI_EXTERNAL_ROOT"
-export MAHTI_ENV_ROOT="${MAHTI_ENV_ROOT:-${CSC_ENV_ROOT:-$MAHTI_PROJECT_ROOT/venvs}}"
+# Roihu's CPU and GPU node pools are different CPU architectures (x86_64 vs
+# aarch64) sharing the same /projappl and /scratch filesystems. A venv with
+# compiled extensions (numpy, etc.) built on one pool silently crashes when
+# reused on the other, so isolate venvs by architecture on that cluster only
+# (Mahti/Puhti are uniformly x86_64 and keep their existing unsuffixed path).
+DEFAULT_VENV_ARCH_SUFFIX=""
+if [[ "$CSC_CLUSTER_NAME" == "roihu" ]]; then
+    DEFAULT_VENV_ARCH_SUFFIX="-$(uname -m)"
+fi
+export MAHTI_ENV_ROOT="${MAHTI_ENV_ROOT:-${CSC_ENV_ROOT:-$MAHTI_PROJECT_ROOT/venvs$DEFAULT_VENV_ARCH_SUFFIX}}"
 export CSC_ENV_ROOT="$MAHTI_ENV_ROOT"
 export MAHTI_MODEL_ROOT="${MAHTI_MODEL_ROOT:-${CSC_MODEL_ROOT:-$MAHTI_WORK_ROOT/models}}"
 export CSC_MODEL_ROOT="$MAHTI_MODEL_ROOT"
@@ -127,7 +140,12 @@ if [[ "${CSC_PREFER_LOCAL_SCRATCH:-0}" == "1" && -n "${LOCAL_SCRATCH:-}" ]]; the
 fi
 
 case "${TMPDIR:-}" in
-    ""|/tmp/*|/local_scratch/*)
+    ""|/tmp/*|/local_scratch/*|/run/nvme/*)
+        # /run/nvme/job_<id> is per-job local NVMe scratch tied to the SLURM job
+        # that requested it. submit_audiobook_video.sh's `--export ALL` carries an
+        # inherited TMPDIR from the GPU job into the chained CPU video job, where
+        # that directory no longer exists/is inaccessible -- fall back instead of
+        # trusting it blindly.
         export TMPDIR="$DEFAULT_TMPDIR"
         ;;
     *)
@@ -140,7 +158,13 @@ if [[ -z "${PIP_BUILD_TRACKER:-}" ]]; then
     mkdir -p "$TMPDIR"
     export PIP_BUILD_TRACKER="$(mktemp -d "$TMPDIR/pip-build-tracker-${SLURM_JOB_ID:-$$}-XXXXXX")"
 fi
-export MAHTI_LOCK_ROOT="${MAHTI_LOCK_ROOT:-$MAHTI_PROJECT_ROOT/.locks}"
+# Lock files are tiny and ephemeral -- put them on MAHTI_WORK_ROOT (scratch)
+# rather than MAHTI_PROJECT_ROOT (/projappl), which CSC caps at a 100k-file
+# inode quota that heavy venvs/external checkouts already exhaust on their
+# own. A lock directory under a full /projappl silently breaks every
+# bootstrap script's acquire_lock() with "Disk quota exceeded" before any
+# real work starts.
+export MAHTI_LOCK_ROOT="${MAHTI_LOCK_ROOT:-$MAHTI_WORK_ROOT/.locks}"
 
 mkdir -p \
     "$MAHTI_PROJECT_ROOT" \
@@ -246,10 +270,79 @@ ensure_module_command() {
     }
 }
 
+ensure_python310_plus() {
+    # Some clusters (e.g. Roihu) ship only Python 3.9 system-wide with no
+    # module system to opt into a newer one. Several TTS packages (qwen-tts,
+    # faster-qwen3-tts) require >=3.10, so fetch a portable interpreter with
+    # uv (no root needed) and put it first on PATH for the rest of this shell.
+    local current_version major minor
+
+    current_version="$(python3 -c 'import sys; print(f"{sys.version_info.major}.{sys.version_info.minor}")' 2>/dev/null || echo 0.0)"
+    major="${current_version%%.*}"
+    minor="${current_version##*.}"
+    if (( major > 3 || (major == 3 && minor >= 10) )); then
+        return
+    fi
+
+    local arch uv_base uv_bin
+    arch="$(uname -m)"
+    # $HOME and $MAHTI_CACHE_ROOT are shared filesystems visible from both of
+    # Roihu's node pools (x86_64 CPU, aarch64 GPU). A uv binary (or our shim
+    # symlinks below) installed while running on one pool is a foreign-arch
+    # ELF file on the other ("Exec format error"), so both must be
+    # architecture-suffixed rather than living at a single shared path.
+    uv_base="$HOME/.local/uv-$arch"
+    uv_bin="$uv_base/bin/uv"
+    if [[ ! -x "$uv_bin" ]]; then
+        PYTHONUSERBASE="$uv_base" python3 -m pip install --user --quiet uv
+    fi
+    "$uv_bin" python install 3.11 >/dev/null
+
+    local py311_bin shim_dir
+    # `uv python find` prefers an active virtualenv's interpreter over its own
+    # managed installations. If a venv created through our own shim is already
+    # active (e.g. bootstrap_audiobook_video.sh ran earlier in this shell), it
+    # would return that venv's bin/python3 -- which itself symlinks back to the
+    # shim -- creating a symlink cycle. Unset VIRTUAL_ENV so this always
+    # resolves the real standalone interpreter regardless of call order.
+    py311_bin="$(env -u VIRTUAL_ENV "$uv_bin" python find 3.11)"
+    shim_dir="$MAHTI_CACHE_ROOT/bin-$arch"
+    mkdir -p "$shim_dir"
+    ln -sf "$py311_bin" "$shim_dir/python3"
+    ln -sf "$py311_bin" "$shim_dir/python"
+    export PATH="$shim_dir:$PATH"
+    hash -r
+    log "no Python >=3.10 found; using uv-provisioned $(python3 --version) via $shim_dir"
+}
+
+pip_install_pytorch_no_module() {
+    # Clusters without an Lmod module system (e.g. Roihu) have no prebuilt
+    # PyTorch to inherit via --system-site-packages, so install directly.
+    # This always runs against the uv-provisioned interpreter from
+    # ensure_python310_plus, which is PEP 668 "externally managed" -- this is
+    # a single-user HPC scratch install, not a shared system Python, so
+    # override that.
+    if python -c 'import torch' >/dev/null 2>&1; then
+        return
+    fi
+
+    if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
+        # A visible NVIDIA GPU (e.g. Roihu's aarch64 Grace Hopper nodes);
+        # PyPI's cu128 index ships CUDA-enabled wheels for aarch64 too.
+        python -m pip install --break-system-packages --upgrade torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+    else
+        # No GPU on this node (e.g. Roihu's CPU-only partitions, which share
+        # this same cluster name) -- a plain CPU build is all that's usable.
+        python -m pip install --break-system-packages --upgrade torch torchaudio
+    fi
+}
+
 load_pytorch_module() {
     local version="${1:-}"
 
     if ! ensure_module_command; then
+        ensure_python310_plus
+        pip_install_pytorch_no_module
         return
     fi
 

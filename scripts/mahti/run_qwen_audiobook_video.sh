@@ -89,6 +89,11 @@ QWEN_WORDS_PER_SECOND="${QWEN_WORDS_PER_SECOND:-4.62}"
 MAX_CHUNKS="${MAX_CHUNKS:-}"
 FORCE="${FORCE:-0}"
 AUDIT_CHUNKS="${AUDIT_CHUNKS:-1}"
+# PyPI's ctranslate2 wheel for aarch64 (Roihu's GH200 nodes) has no CUDA
+# build, unlike the x86_64 wheels Mahti/Puhti use. make_autoscroll_video.py's
+# _load_whisper_model() detects that specific failure and transparently falls
+# back to a PyTorch-native Whisper (still on GPU), so "cuda" stays the
+# default here on every cluster.
 AUDIT_ASR_DEVICE="${AUDIT_ASR_DEVICE:-cuda}"
 AUDIT_ASR_MODEL="${AUDIT_ASR_MODEL:-small.en}"
 AUDIT_WORKERS="${AUDIT_WORKERS:-auto}"

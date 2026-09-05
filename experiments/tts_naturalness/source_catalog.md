@@ -249,11 +249,12 @@ These are rough planning numbers, not invoices.
    - Audiobook fit: yes in theory.
    - Mac fit: poor for your setup right now because the repo is tested on Ubuntu 22.04 with CUDA 12.4 or 12.8.
    - Why it matters: high-quality model family with open code and great benchmark results.
-   - Caveat: open code does not mean easy local audiobook generation on Apple Silicon.
+   - Caveat: the public GitHub repo is a trainer / bring-your-own-checkpoint inference stack, not a drop-in release of the official TTS-1 or TTS-1.5 weights. The official self-hosted path is a private on-prem container gated through Inworld sales, and the public Hugging Face org does not currently expose runnable TTS model weights.
    - URLs:
      - https://github.com/inworld-ai/tts
      - https://inworld-ai.github.io/tts/
      - https://arxiv.org/abs/2507.21138
+     - https://docs.inworld.ai/tts/on-premises
 
 7. Coqui XTTS v2
    - Type: multilingual voice cloning TTS.
@@ -922,10 +923,10 @@ Each entry covers: type, parameters, license, VRAM/compute needs, integration pa
 
 - Type: Plain TTS, commercial API + open-source code
 - License: Apache 2.0 (code); hosted API has free 2M char/month tier
-- Highlights: #1 ELO on Artificial Analysis leaderboard (score 1236 as of July 2025). Open-sourced model code on GitHub. Self-hosting requires CUDA 12.4–12.8 + Linux (met on Mahti/Puhti). Already listed as expansion candidate.
-- Integration path: API (free tier) for quick quality reference samples; CSC slot 52 for self-hosted.
+- Highlights: #1 ELO on Artificial Analysis leaderboard (score 1236 as of July 2025). Open-sourced model code on GitHub, but the public repo expects a trained checkpoint directory and codec checkpoints that are not published as public official weights. The official self-hosted path is a private on-prem container release.
+- Integration path: API (free tier) for quick quality reference samples. Do not schedule CSC slot 52 as a public self-host target unless we get official on-prem access or public weights appear.
 - URLs: https://inworld.ai/tts
-- **Verdict: HIGH via API for quality reference baseline; MEDIUM for CSC self-hosting.**
+- **Verdict: HIGH via API for quality reference baseline; BLOCKED for public CSC self-hosting right now.**
 
 **27. MaskGCT** (`amphion/MaskGCT`)
 

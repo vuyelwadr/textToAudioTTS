@@ -59,6 +59,36 @@ MODEL_SPECS: dict[str, ModelSpec] = {
         runner_args=(
             "--generation-mode",
             "clone",
+            "--attn-implementation",
+            "sdpa",
+            "--temperature",
+            "0.88",
+            "--top-k",
+            "55",
+        ),
+        batch_runner_script=REPO_ROOT / "scripts" / "mahti" / "run_qwen3_batch_optimized.py",
+        batch_runner_args=(
+            "--generation-mode",
+            "clone",
+            "--attn-implementation",
+            "sdpa",
+            "--temperature",
+            "0.88",
+            "--top-k",
+            "55",
+            "--workers",
+            "1",
+        ),
+    ),
+    "qwen3_faster_clone_xvec": ModelSpec(
+        name="qwen3_faster_clone_xvec",
+        label="Faster Qwen3-TTS clone (legacy x-vector-only baseline)",
+        venv_name="faster-qwen3-tts",
+        bootstrap_script=REPO_ROOT / "scripts" / "mahti" / "bootstrap_faster_qwen3_tts.sh",
+        runner_script=REPO_ROOT / "scripts" / "mahti" / "run_faster_qwen3_tts.py",
+        runner_args=(
+            "--generation-mode",
+            "clone",
             "--xvec-only",
             "--attn-implementation",
             "sdpa",
@@ -485,7 +515,7 @@ def build_runner_args(
 ) -> list[str]:
     spec = MODEL_SPECS[model_name]
     runner_args = list(spec.runner_args)
-    if model_name == "qwen3_faster_clone":
+    if model_name in {"qwen3_faster_clone", "qwen3_faster_clone_xvec"}:
         apply_qwen_env_overrides(runner_args, batch=False)
         runner_args.extend(["--reference-audio", str(reference_audio)])
         if reference_text_file is not None:
@@ -526,7 +556,7 @@ def build_batch_runner_args(
         raise ValueError(f"{model_name} does not define a batch runner")
 
     runner_args = list(spec.batch_runner_args)
-    if model_name == "qwen3_faster_clone":
+    if model_name in {"qwen3_faster_clone", "qwen3_faster_clone_xvec"}:
         apply_qwen_env_overrides(runner_args, batch=True)
         runner_args.extend(["--reference-audio", str(reference_audio)])
         if reference_text_file is not None:
@@ -785,7 +815,22 @@ def write_model_script(
     return script_path, chunk_outputs
 
 
-def join_wavs(chunk_wavs: Iterable[Path], output_path: Path) -> Path:
+PARAGRAPH_PAUSE_SECONDS = 0.6
+
+
+def join_wavs(
+    chunk_wavs: Iterable[Path],
+    output_path: Path,
+    *,
+    pause_after: list[bool] | None = None,
+    pause_seconds: float = PARAGRAPH_PAUSE_SECONDS,
+) -> Path:
+    """Concatenate chunk wavs into one file.
+
+    pause_after[i] (if provided) inserts pause_seconds of silence between
+    chunk i and chunk i+1 -- used to mark real paragraph boundaries so
+    narration pacing isn't uniformly back-to-back regardless of structure.
+    """
     chunk_list = list(chunk_wavs)
     if not chunk_list:
         raise ValueError("No chunk wavs were provided for joining")
@@ -793,7 +838,7 @@ def join_wavs(chunk_wavs: Iterable[Path], output_path: Path) -> Path:
     params = None
     signature = None
     frames: list[bytes] = []
-    for wav_path in chunk_list:
+    for index, wav_path in enumerate(chunk_list):
         ensure_path(wav_path, "Chunk audio")
         with wave.open(str(wav_path), "rb") as reader:
             current_params = reader.getparams()
@@ -813,6 +858,16 @@ def join_wavs(chunk_wavs: Iterable[Path], output_path: Path) -> Path:
                     f"{wav_path}: expected {signature}, got {current_signature}"
                 )
             frames.append(reader.readframes(reader.getnframes()))
+
+        if (
+            pause_after is not None
+            and index < len(pause_after)
+            and pause_after[index]
+            and index < len(chunk_list) - 1
+        ):
+            silence_frame_count = int(round(current_params.framerate * pause_seconds))
+            silence_bytes = silence_frame_count * current_params.nchannels * current_params.sampwidth
+            frames.append(b"\x00" * silence_bytes)
 
     if params is None:
         raise ValueError("Could not read WAV parameters from chunk audio")
@@ -846,6 +901,7 @@ def render_model(
     audit_cache_dir: Path | None,
     audit_workers: int,
     cuda_visible_device: str | None = None,
+    chunk_ends_at_paragraph: list[bool] | None = None,
 ) -> dict:
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
@@ -960,7 +1016,7 @@ def render_model(
                 f"{', '.join(str(index) for index in audit_summary['blocking_chunk_indices'][:20])}"
             )
 
-    join_wavs(expected_outputs, final_output)
+    join_wavs(expected_outputs, final_output, pause_after=chunk_ends_at_paragraph)
     if legacy_output.exists():
         legacy_output.unlink()
     result["status"] = "ok"
@@ -1047,6 +1103,14 @@ def main() -> int:
             raise ValueError("--max-chunks must be at least 1")
         chunk_files = chunk_files[: args.max_chunks]
 
+    # Which chunk boundaries land on a real paragraph break (set by the
+    # paragraph-aware chunker) -- used to insert a pause between that
+    # chunk's audio and the next one, so narration pacing reflects the
+    # book's actual paragraph structure instead of running on uniformly.
+    chunk_ends_at_paragraph = [
+        bool(chunk.get("ends_at_paragraph", False)) for chunk in manifest["chunks"]
+    ][: len(chunk_files)]
+
     print(f"Chunk manifest: {manifest_path}")
     print(f"Chunk plan: {plan_path}")
     print(f"Chunk count: {total_chunk_count}")
@@ -1123,6 +1187,7 @@ def main() -> int:
                     audit_cache_dir=args.audit_cache_dir,
                     audit_workers=args.audit_workers,
                     cuda_visible_device=cuda_devices[index],
+                    chunk_ends_at_paragraph=chunk_ends_at_paragraph,
                 ): model_name
                 for index, model_name in enumerate(models_to_render)
             }
@@ -1162,6 +1227,7 @@ def main() -> int:
                 audit_neighbor_window=args.audit_neighbor_window,
                 audit_cache_dir=args.audit_cache_dir,
                 audit_workers=args.audit_workers,
+                chunk_ends_at_paragraph=chunk_ends_at_paragraph,
             )
 
     run_summaries = [run_summaries_by_model[model_name] for model_name in args.models]
@@ -1176,6 +1242,7 @@ def main() -> int:
         "render_chunk_count": len(chunk_files),
         "max_chunks": args.max_chunks,
         "chunk_metadata": manifest.get("metadata", {}),
+        "paragraph_pause_seconds": PARAGRAPH_PAUSE_SECONDS,
         "models": run_summaries,
         "output_dir": str(output_dir),
         "work_dir": str(work_dir),
