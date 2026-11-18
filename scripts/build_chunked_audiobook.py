@@ -147,6 +147,19 @@ PRECHAPTER_NOTE_LINE_PATTERN = re.compile(r"^\s*\d{3,4}\s+")
 DEFAULT_PRECHAPTER_NOTE_LOOKBACK = 260
 DEFAULT_PRECHAPTER_NOTE_MIN_LINES = 100
 DEFAULT_PRECHAPTER_NOTE_MIN_RATIO = 0.55
+DEFAULT_MAX_HEAL_ATTEMPTS = 2
+# Matches scripts/chunk_alignment_audit.py's _chunk_index_from_path filename
+# convention (chunk_<index>_<hash>.<ext>) so blocking_chunk_indices reported by
+# the audit can be mapped back to this module's own chunk_files/chunk_outputs
+# lists without importing a private helper from that module.
+CHUNK_INDEX_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+$")
+
+
+def chunk_index_from_path(path: Path) -> int:
+    match = CHUNK_INDEX_PATTERN.match(path.stem)
+    if not match:
+        raise ValueError(f"Could not parse chunk index from {path}")
+    return int(match.group(1))
 
 
 def parse_args() -> argparse.Namespace:
@@ -262,6 +275,28 @@ def parse_args() -> argparse.Namespace:
         "--audit-workers",
         default="auto",
         help="Parallel worker count for chunk alignment audit, or 'auto'",
+    )
+    parser.add_argument(
+        "--heal-blocking-chunks",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help=(
+            "When the chunk alignment audit reports blocking chunks, archive the "
+            "failed chunk artifacts and resynthesize only those chunk indices "
+            "(retrying up to --max-heal-attempts times) instead of immediately "
+            "failing the whole render. Pass --no-heal-blocking-chunks to restore "
+            "the old fail-fast-on-first-blocking-chunk behavior."
+        ),
+    )
+    parser.add_argument(
+        "--max-heal-attempts",
+        type=int,
+        default=DEFAULT_MAX_HEAL_ATTEMPTS,
+        help=(
+            "Maximum number of resynthesis retries per still-blocking chunk when "
+            "--heal-blocking-chunks is enabled (default 2, i.e. up to 3 total "
+            "tries including the original synthesis)."
+        ),
     )
     parser.add_argument(
         "--sanitize-prechapter-note-blocks",
@@ -593,14 +628,26 @@ def audit_summary_has_truncated_chunks(
     *,
     min_expected_ratio: float = 0.80,
     min_actual_ratio_for_truncation: float = 0.85,
+    decoder_ceiling_seconds: float = 158.0,
+    min_expected_ratio_hard: float = 0.65,
 ) -> bool:
     for chunk in audit_summary.get("chunks", []):
+        if chunk.get("blocking_reasons"):
+            return True
+        try:
+            duration = float(chunk.get("duration_seconds", 0.0))
+        except (TypeError, ValueError):
+            duration = 0.0
+        if decoder_ceiling_seconds > 0 and duration >= decoder_ceiling_seconds:
+            return True
         score = chunk.get("current_score") or chunk.get("best_candidate") or {}
         try:
             expected_ratio = float(score.get("expected_ratio", 1.0))
             actual_ratio = float(score.get("actual_ratio", 0.0))
         except (TypeError, ValueError):
             continue
+        if min_expected_ratio_hard > 0 and expected_ratio < min_expected_ratio_hard:
+            return True
         if (
             expected_ratio < min_expected_ratio
             and actual_ratio >= min_actual_ratio_for_truncation
@@ -683,15 +730,17 @@ def write_model_script(
     reference_text_file: Path | None,
     force: bool,
     restrict_to_chunk_subset: bool,
+    script_filename: str = "run_chunks.sh",
+    worker_manifest_filename: str = "batch_worker_manifest.json",
 ) -> tuple[Path, list[Path]]:
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
     chunk_audio_dir = model_dir / "chunks"
     logs_dir = model_dir / "logs"
-    script_path = model_dir / "run_chunks.sh"
+    script_path = model_dir / script_filename
     batch_mode = spec.batch_runner_script is not None
     runner_script = spec.batch_runner_script if batch_mode else spec.runner_script
-    worker_manifest_path = logs_dir / "batch_worker_manifest.json"
+    worker_manifest_path = logs_dir / worker_manifest_filename
 
     chunk_outputs = [chunk_audio_dir / f"{chunk_text.stem}.wav" for chunk_text in chunk_files]
     runner_args = (
@@ -882,6 +931,178 @@ def join_wavs(
     return output_path
 
 
+def archive_failed_chunk_artifacts(
+    *,
+    blocking_indices: list[int],
+    chunk_index_to_files: dict[int, tuple[Path, Path]],
+    audit_summary: dict,
+    corrected_chunk_text_dir: Path,
+    archive_root: Path,
+    attempt_number: int,
+) -> Path:
+    """Copy (never move) each blocking chunk's audio WAV, source text, corrected
+    text, and per-chunk audit diagnostic into chunk_audit/original_failed_chunks/
+    attempt_<N>/ before any resynthesis attempt overwrites that chunk index.
+
+    This runs before the resynthesis subprocess for the attempt, so the archive
+    is written even if that resynthesis attempt (or a later heal attempt) fails --
+    the evidence of what went wrong is never destroyed.
+    """
+    attempt_dir = archive_root / f"attempt_{attempt_number}"
+    attempt_dir.mkdir(parents=True, exist_ok=True)
+
+    chunk_result_by_index = {
+        int(chunk["chunk_index"]): chunk for chunk in audit_summary.get("chunks", [])
+    }
+
+    for chunk_index in blocking_indices:
+        text_path, audio_path = chunk_index_to_files[chunk_index]
+
+        if audio_path.exists():
+            shutil.copy2(audio_path, attempt_dir / audio_path.name)
+        if text_path.exists():
+            shutil.copy2(text_path, attempt_dir / text_path.name)
+
+        corrected_path = corrected_chunk_text_dir / text_path.name
+        if corrected_path.exists():
+            shutil.copy2(corrected_path, attempt_dir / f"{text_path.stem}.corrected.txt")
+
+        chunk_result = chunk_result_by_index.get(chunk_index)
+        if chunk_result is not None:
+            diagnostic_path = attempt_dir / f"{text_path.stem}.audit_result.json"
+            diagnostic_path.write_text(
+                json.dumps(chunk_result, indent=2, ensure_ascii=False), encoding="utf-8"
+            )
+
+    return attempt_dir
+
+
+def heal_blocking_chunk_indices(
+    *,
+    model_name: str,
+    audit_summary: dict,
+    chunk_files: list[Path],
+    expected_outputs: list[Path],
+    model_root: Path,
+    reference_audio: Path,
+    reference_text_file: Path | None,
+    audit_root: Path,
+    corrected_chunk_text_dir: Path,
+    audit_asr_model: str,
+    audit_asr_device: str,
+    audit_neighbor_window: int,
+    audit_cache_dir: Path | None,
+    audit_workers: int,
+    max_heal_attempts: int,
+    cuda_visible_device: str | None,
+) -> dict:
+    """Resynthesize only the chunk indices the alignment audit flagged as
+    blocking, splicing the healed WAV(s) back in at the same chunk_audio_dir
+    paths the rest of the (unchanged) chunks already occupy, then re-run the
+    full-set alignment audit to confirm they now pass. Retries up to
+    max_heal_attempts times per still-blocking chunk.
+
+    Returns the final passing audit_summary (with a "heal_attempts_used" key
+    added) on success. Raises RuntimeError naming the chunk indices that could
+    not be healed and where the archived original failed-attempt artifacts live
+    if attempts are exhausted while chunks are still blocking.
+    """
+    spec = MODEL_SPECS[model_name]
+    model_dir = model_root / model_name
+    # render_model() already creates these before it ever reaches the audit
+    # step, but this function must also be safe to call on its own (as the
+    # tests do), so don't rely on that.
+    (model_dir / "chunks").mkdir(parents=True, exist_ok=True)
+    (model_dir / "logs").mkdir(parents=True, exist_ok=True)
+    archive_root = audit_root / "original_failed_chunks"
+    effective_cache_dir = (
+        audit_cache_dir / model_name if audit_cache_dir is not None else audit_root / "asr_cache"
+    )
+
+    chunk_index_to_files: dict[int, tuple[Path, Path]] = {
+        chunk_index_from_path(text_path): (text_path, audio_path)
+        for text_path, audio_path in zip(chunk_files, expected_outputs)
+    }
+
+    current_audit_summary = audit_summary
+    for attempt_number in range(1, max_heal_attempts + 1):
+        blocking_indices = list(current_audit_summary["blocking_chunk_indices"])
+
+        archive_dir = archive_failed_chunk_artifacts(
+            blocking_indices=blocking_indices,
+            chunk_index_to_files=chunk_index_to_files,
+            audit_summary=current_audit_summary,
+            corrected_chunk_text_dir=corrected_chunk_text_dir,
+            archive_root=archive_root,
+            attempt_number=attempt_number,
+        )
+        print(
+            f"[heal] {spec.label}: attempt {attempt_number}/{max_heal_attempts} "
+            f"resynthesizing {len(blocking_indices)} blocking chunk(s) "
+            f"({', '.join(str(index) for index in blocking_indices[:20])}); "
+            f"original artifacts archived to {archive_dir}"
+        )
+
+        heal_chunk_files = [chunk_index_to_files[index][0] for index in blocking_indices]
+        heal_script_path, heal_chunk_outputs = write_model_script(
+            model_name,
+            heal_chunk_files,
+            model_root=model_root,
+            chunk_root=heal_chunk_files[0].parent,
+            reference_audio=reference_audio,
+            reference_text_file=reference_text_file,
+            force=True,
+            restrict_to_chunk_subset=True,
+            script_filename=f"run_chunks_heal_attempt_{attempt_number}.sh",
+            worker_manifest_filename=f"batch_worker_manifest_heal_attempt_{attempt_number}.json",
+        )
+
+        run_env = os.environ.copy()
+        if cuda_visible_device is not None:
+            run_env["CUDA_VISIBLE_DEVICES"] = cuda_visible_device
+        heal_log_path = model_dir / "logs" / f"heal_attempt_{attempt_number}.log"
+        with heal_log_path.open("w", encoding="utf-8") as log_handle:
+            subprocess.run(
+                ["bash", str(heal_script_path)],
+                cwd=REPO_ROOT,
+                stdout=log_handle,
+                stderr=subprocess.STDOUT,
+                env=run_env,
+                check=True,
+            )
+        for heal_output in heal_chunk_outputs:
+            ensure_path(heal_output, "Healed chunk audio output")
+
+        current_audit_summary = audit_chunk_alignment(
+            chunk_files,
+            expected_outputs,
+            output_root=audit_root,
+            transcription_model=audit_asr_model,
+            device=audit_asr_device,
+            cache_dir=effective_cache_dir,
+            neighbor_window=audit_neighbor_window,
+            workers=audit_workers,
+        )
+
+        if current_audit_summary["blocking_issue_count"] == 0:
+            print(
+                f"[heal] {spec.label}: attempt {attempt_number}/{max_heal_attempts} "
+                "succeeded -- all previously blocking chunk(s) now pass the alignment audit"
+            )
+            healed_summary = dict(current_audit_summary)
+            healed_summary["heal_attempts_used"] = attempt_number
+            return healed_summary
+
+    still_blocking = list(current_audit_summary["blocking_chunk_indices"])
+    raise RuntimeError(
+        f"{spec.label} chunk audit still failed for chunk indices "
+        f"{', '.join(str(index) for index in still_blocking[:20])} "
+        f"after {max_heal_attempts} heal attempt(s) (including the original synthesis, "
+        f"{max_heal_attempts + 1} total tries per chunk). Original failed-attempt "
+        f"artifacts for inspection are archived under {archive_root}"
+    )
+
+
 def render_model(
     model_name: str,
     chunk_files: list[Path],
@@ -900,6 +1121,8 @@ def render_model(
     audit_neighbor_window: int,
     audit_cache_dir: Path | None,
     audit_workers: int,
+    heal_blocking_chunks: bool = True,
+    max_heal_attempts: int = DEFAULT_MAX_HEAL_ATTEMPTS,
     cuda_visible_device: str | None = None,
     chunk_ends_at_paragraph: list[bool] | None = None,
 ) -> dict:
@@ -1004,17 +1227,59 @@ def render_model(
             neighbor_window=audit_neighbor_window,
             workers=audit_workers,
         )
+        if audit_summary["blocking_issue_count"] > 0:
+            if heal_blocking_chunks:
+                print(
+                    f"[audit] {spec.label}: {audit_summary['blocking_issue_count']} blocking "
+                    "chunk(s) detected on first pass "
+                    f"({', '.join(str(index) for index in audit_summary['blocking_chunk_indices'][:20])}); "
+                    "attempting chunk-level self-heal instead of failing the whole render"
+                )
+                try:
+                    audit_summary = heal_blocking_chunk_indices(
+                        model_name=model_name,
+                        audit_summary=audit_summary,
+                        chunk_files=chunk_files,
+                        expected_outputs=expected_outputs,
+                        model_root=model_root,
+                        reference_audio=reference_audio,
+                        reference_text_file=reference_text_file,
+                        audit_root=audit_root,
+                        corrected_chunk_text_dir=corrected_chunk_text_dir,
+                        audit_asr_model=audit_asr_model,
+                        audit_asr_device=audit_asr_device,
+                        audit_neighbor_window=audit_neighbor_window,
+                        audit_cache_dir=audit_cache_dir,
+                        audit_workers=audit_workers,
+                        max_heal_attempts=max_heal_attempts,
+                        cuda_visible_device=cuda_visible_device,
+                    )
+                except Exception:
+                    result["status"] = "audit_failed"
+                    result["audit_summary_path"] = str(audit_summary_path)
+                    result["corrected_chunk_text_dir"] = str(corrected_chunk_text_dir)
+                    manifest_path.write_text(
+                        json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8"
+                    )
+                    raise
+            else:
+                result["status"] = "audit_failed"
+                result["audit_summary_path"] = str(audit_summary_path)
+                result["corrected_chunk_text_dir"] = str(corrected_chunk_text_dir)
+                result["blocking_chunk_indices"] = audit_summary["blocking_chunk_indices"]
+                result["trimmed_chunk_indices"] = audit_summary["trimmed_chunk_indices"]
+                manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
+                raise RuntimeError(
+                    f"{spec.label} chunk audit failed for chunk indices: "
+                    f"{', '.join(str(index) for index in audit_summary['blocking_chunk_indices'][:20])}"
+                )
+
         result["audit_summary_path"] = str(audit_summary_path)
         result["corrected_chunk_text_dir"] = str(corrected_chunk_text_dir)
         result["blocking_chunk_indices"] = audit_summary["blocking_chunk_indices"]
         result["trimmed_chunk_indices"] = audit_summary["trimmed_chunk_indices"]
-        if audit_summary["blocking_issue_count"] > 0:
-            result["status"] = "audit_failed"
-            manifest_path.write_text(json.dumps(result, indent=2, ensure_ascii=False), encoding="utf-8")
-            raise RuntimeError(
-                f"{spec.label} chunk audit failed for chunk indices: "
-                f"{', '.join(str(index) for index in audit_summary['blocking_chunk_indices'][:20])}"
-            )
+        if audit_summary.get("heal_attempts_used"):
+            result["heal_attempts_used"] = audit_summary["heal_attempts_used"]
 
     join_wavs(expected_outputs, final_output, pause_after=chunk_ends_at_paragraph)
     if legacy_output.exists():
@@ -1103,6 +1368,9 @@ def main() -> int:
             raise ValueError("--max-chunks must be at least 1")
         chunk_files = chunk_files[: args.max_chunks]
 
+    if args.max_heal_attempts < 0:
+        raise ValueError("--max-heal-attempts must be at least 0")
+
     # Which chunk boundaries land on a real paragraph break (set by the
     # paragraph-aware chunker) -- used to insert a pause between that
     # chunk's audio and the next one, so narration pacing reflects the
@@ -1142,9 +1410,9 @@ def main() -> int:
                 if model_dir.exists():
                     print(
                         f"Existing render state for {model_name} is not reusable; "
-                        f"clearing {model_dir} before rerendering"
+                        f"PRESERVING {model_dir} (skip cleanup; batch runner skips existing wavs)"
                     )
-                    cleanup_work_dir(model_dir)
+                    # cleanup_work_dir(model_dir)  # disabled 2026-11-14 resume
                 models_to_render.append(model_name)
     else:
         models_to_render = list(args.models)
@@ -1186,6 +1454,8 @@ def main() -> int:
                     audit_neighbor_window=args.audit_neighbor_window,
                     audit_cache_dir=args.audit_cache_dir,
                     audit_workers=args.audit_workers,
+                    heal_blocking_chunks=args.heal_blocking_chunks,
+                    max_heal_attempts=args.max_heal_attempts,
                     cuda_visible_device=cuda_devices[index],
                     chunk_ends_at_paragraph=chunk_ends_at_paragraph,
                 ): model_name
@@ -1227,6 +1497,8 @@ def main() -> int:
                 audit_neighbor_window=args.audit_neighbor_window,
                 audit_cache_dir=args.audit_cache_dir,
                 audit_workers=args.audit_workers,
+                heal_blocking_chunks=args.heal_blocking_chunks,
+                max_heal_attempts=args.max_heal_attempts,
                 chunk_ends_at_paragraph=chunk_ends_at_paragraph,
             )
 

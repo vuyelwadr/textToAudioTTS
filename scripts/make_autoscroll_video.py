@@ -42,6 +42,14 @@ class Block:
     height: int = 0
     start: float = 0.0
     end: float = 0.0
+    caption: str = ""
+
+
+@dataclass
+class PlateSpec:
+    path: Path
+    caption: str = ""
+    after_text_snippet: str = ""
 
 
 @dataclass
@@ -110,6 +118,10 @@ SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
 CHUNK_TEXT_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.txt$")
 CHUNK_AUDIO_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.wav$")
 ALIGNMENT_TOKEN_PATTERN = re.compile(r"[0-9A-Za-z]+(?:['’][0-9A-Za-z]+)*")
+ILLUSTRATION_MARKER_PATTERN = re.compile(r"\[Illustration(?::\s*([^\]]*))?\]", re.IGNORECASE | re.DOTALL)
+PLATE_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
+IMAGE_WORD_COUNT = 16
+IMAGE_PAUSE_SECONDS = IMAGE_WORD_COUNT / 8.0
 _WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
 VIDEO_CODEC_CHOICES = ("auto", "libx264", "libx265", "h264_videotoolbox", "hevc_videotoolbox")
 VIDEO_PRESET_CHOICES = ("auto", "ultrafast", "superfast", "veryfast", "faster", "fast", "medium", "slow")
@@ -729,6 +741,380 @@ def parse_blocks(text: str) -> list[Block]:
     return blocks
 
 
+def natural_sort_key(value: str) -> list[object]:
+    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
+
+
+def is_logo_name(name: str) -> bool:
+    return "logo" in Path(name).stem.lower()
+
+
+def strip_illustration_markers(text: str) -> str:
+    stripped = ILLUSTRATION_MARKER_PATTERN.sub("", text)
+    stripped = re.sub(r"\n{3,}", "\n\n", stripped)
+    return stripped.strip()
+
+
+def collapse_whitespace(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def parse_illustration_markers(markers_text: str) -> list[dict[str, str]]:
+    markers: list[dict[str, str]] = []
+    for match in ILLUSTRATION_MARKER_PATTERN.finditer(markers_text):
+        caption = collapse_whitespace(match.group(1) or "")
+        before = markers_text[: match.start()]
+        paragraphs = [part.strip() for part in re.split(r"\n\s*\n+", before) if part.strip()]
+        while paragraphs:
+            candidate = ILLUSTRATION_MARKER_PATTERN.sub("", paragraphs[-1]).strip()
+            if candidate:
+                paragraphs[-1] = candidate
+                break
+            paragraphs.pop()
+        snippet = collapse_whitespace(paragraphs[-1]) if paragraphs else ""
+        if len(snippet) > 220:
+            snippet = snippet[-220:]
+        markers.append({"caption": caption, "after_text_snippet": snippet})
+    return markers
+
+
+def _normalize_fig_token(token: str) -> str:
+    token = token.lower().replace(" ", "")
+    token = token.replace("–", "-").replace("—", "-")
+    return token
+
+
+def extract_fig_keys(text: str) -> set[str]:
+    keys: set[str] = set()
+    if not text:
+        return keys
+    lowered = text.lower()
+    if "frontispiece" in lowered or "colorchart" in lowered or "colour chart" in lowered or "meaning of the colour" in lowered:
+        keys.add("frontispiece")
+    for match in re.finditer(
+        r"figs?\.?\s*([0-9]+[a-z]?(?:\s*[-–—]\s*[0-9]+[a-z]?)?)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        keys.add(_normalize_fig_token(match.group(1)))
+    for match in re.finditer(r"figs?([0-9]+[a-z]?(?:[-–—][0-9]+[a-z]?)?)", text, flags=re.IGNORECASE):
+        keys.add(_normalize_fig_token(match.group(1)))
+    for match in re.finditer(r"plate\s*\.?\s*([a-z0-9]+)", text, flags=re.IGNORECASE):
+        keys.add(f"plate:{match.group(1).lower()}")
+    stem_match = re.fullmatch(r"fig([a-z])", Path(text).stem.lower()) if "/" not in text and " " not in text else None
+    if stem_match:
+        keys.add(f"plate:{stem_match.group(1)}")
+    return keys
+
+
+def expand_fig_keys(keys: set[str]) -> set[str]:
+    expanded = set(keys)
+    for key in list(keys):
+        if key.startswith("plate:") or key == "frontispiece":
+            continue
+        range_match = re.fullmatch(r"([0-9]+)[a-z]?-([0-9]+)[a-z]?", key)
+        if not range_match:
+            continue
+        start = int(range_match.group(1))
+        end = int(range_match.group(2))
+        if end < start or end - start > 20:
+            continue
+        for value in range(start, end + 1):
+            expanded.add(str(value))
+    return expanded
+
+
+def list_plate_images_from_dir(plates_dir: Path) -> list[Path]:
+    plates: list[Path] = []
+    for path in plates_dir.iterdir():
+        if not path.is_file():
+            continue
+        if path.suffix.lower() not in PLATE_IMAGE_EXTENSIONS:
+            continue
+        if is_logo_name(path.name):
+            continue
+        plates.append(path)
+    return sorted(plates, key=lambda path: natural_sort_key(path.name))
+
+
+def list_plate_images_from_html(book_dir: Path, plates_dir: Path) -> list[Path] | None:
+    for candidate_name in ("source.htm", "source.html"):
+        source_path = book_dir / candidate_name
+        if source_path.exists():
+            break
+    else:
+        return None
+
+    html = source_path.read_text(encoding="utf-8", errors="ignore")
+    srcs = re.findall(r"""<img[^>]+src=["']([^"']+)["']""", html, flags=re.IGNORECASE)
+    if not srcs:
+        return None
+
+    by_lower_name = {path.name.lower(): path for path in list_plate_images_from_dir(plates_dir)}
+    # Include logo-skipped files only for lookup of non-logo HTML refs; rebuild full name map.
+    for path in plates_dir.iterdir():
+        if path.is_file() and path.suffix.lower() in PLATE_IMAGE_EXTENSIONS:
+            by_lower_name.setdefault(path.name.lower(), path)
+
+    ordered: list[Path] = []
+    seen: set[Path] = set()
+    for src in srcs:
+        name = Path(src).name
+        if is_logo_name(name):
+            continue
+        path = by_lower_name.get(name.lower())
+        if path is None or path in seen:
+            continue
+        ordered.append(path)
+        seen.add(path)
+    return ordered or None
+
+
+def resolve_plate_images(plates_dir: Path, book_dir: Path | None = None) -> list[Path]:
+    search_dir = book_dir or plates_dir.parent
+    html_plates = list_plate_images_from_html(search_dir, plates_dir)
+    if html_plates:
+        return html_plates
+    return list_plate_images_from_dir(plates_dir)
+
+
+def resolve_markers_path(text_path: Path | None) -> Path | None:
+    if text_path is None:
+        return None
+    sibling = text_path.with_name(f"{text_path.stem}_with_illustration_markers.txt")
+    if sibling.exists():
+        return sibling
+    return None
+
+
+def match_plates_to_markers(plates: list[Path], markers: list[dict[str, str]]) -> list[PlateSpec]:
+    usable_markers = [
+        marker
+        for marker in markers
+        if not is_logo_name(marker.get("caption", "")) and "publisher logo" not in marker.get("caption", "").lower()
+    ]
+    used_marker_indexes: set[int] = set()
+    matched: list[PlateSpec] = []
+
+    for plate in plates:
+        plate_keys = expand_fig_keys(extract_fig_keys(plate.stem) | extract_fig_keys(plate.name))
+        matched_index: int | None = None
+        for index, marker in enumerate(usable_markers):
+            if index in used_marker_indexes:
+                continue
+            marker_keys = expand_fig_keys(extract_fig_keys(marker.get("caption", "")))
+            if plate_keys and marker_keys and plate_keys & marker_keys:
+                matched_index = index
+                break
+        if matched_index is None:
+            for index, marker in enumerate(usable_markers):
+                if index not in used_marker_indexes:
+                    matched_index = index
+                    break
+        if matched_index is None:
+            matched.append(PlateSpec(path=plate, caption="", after_text_snippet=""))
+            continue
+
+        marker = usable_markers[matched_index]
+        used_marker_indexes.add(matched_index)
+        if plate_keys:
+            expanded_plate_keys = expand_fig_keys(plate_keys)
+            for index, other in enumerate(usable_markers):
+                if index in used_marker_indexes:
+                    continue
+                other_keys = expand_fig_keys(extract_fig_keys(other.get("caption", "")))
+                if other_keys and other_keys <= expanded_plate_keys:
+                    used_marker_indexes.add(index)
+        matched.append(
+            PlateSpec(
+                path=plate,
+                caption=marker.get("caption", ""),
+                after_text_snippet=marker.get("after_text_snippet", ""),
+            )
+        )
+    return matched
+
+
+def locate_snippet_offset(clean_text: str, snippet: str) -> int:
+    normalized = normalize_text(clean_text)
+    needle = collapse_whitespace(snippet)
+    if not needle:
+        return 0
+
+    direct = normalized.find(needle)
+    if direct >= 0:
+        return direct + len(needle)
+
+    for length in (180, 140, 100, 70, 40):
+        if len(needle) < length:
+            continue
+        piece = needle[-length:]
+        found = normalized.find(piece)
+        if found >= 0:
+            return found + len(piece)
+
+    best_ratio = 0.0
+    best_end = 0
+    window = min(len(needle), 160)
+    probe = needle[-window:]
+    step = max(1, window // 4)
+    for start in range(0, max(1, len(normalized) - len(probe) + 1), step):
+        candidate = normalized[start : start + len(probe)]
+        ratio = SequenceMatcher(None, probe, candidate).ratio()
+        if ratio > best_ratio:
+            best_ratio = ratio
+            best_end = start + len(candidate)
+    if best_ratio >= 0.72:
+        return best_end
+    return 0
+
+
+def build_plates_manifest(
+    plates_dir: Path,
+    *,
+    markers_text: str | None = None,
+    markers_path: Path | None = None,
+    book_dir: Path | None = None,
+) -> dict[str, object]:
+    if markers_text is None and markers_path is not None:
+        markers_text = markers_path.read_text(encoding="utf-8")
+    if markers_text is None:
+        raise RuntimeError("markers_text or markers_path is required to build a plates manifest")
+
+    resolved_book_dir = book_dir or plates_dir.parent
+    plates = resolve_plate_images(plates_dir, resolved_book_dir)
+    markers = parse_illustration_markers(markers_text)
+    specs = match_plates_to_markers(plates, markers)
+    return {
+        "plates": [
+            {
+                "path": str(spec.path.resolve()),
+                "caption": spec.caption,
+                "after_text_snippet": spec.after_text_snippet,
+            }
+            for spec in specs
+        ]
+    }
+
+
+def load_plates_manifest(manifest_path: Path) -> list[PlateSpec]:
+    payload = json.loads(manifest_path.read_text(encoding="utf-8"))
+    raw_plates = payload.get("plates") if isinstance(payload, dict) else None
+    if not isinstance(raw_plates, list) or not raw_plates:
+        raise RuntimeError(f"Plates manifest must contain a non-empty plates list: {manifest_path}")
+
+    specs: list[PlateSpec] = []
+    for item in raw_plates:
+        if not isinstance(item, dict) or "path" not in item:
+            raise RuntimeError(f"Each plates manifest entry must include path: {manifest_path}")
+        path = Path(str(item["path"])).expanduser()
+        if not path.is_absolute():
+            path = (manifest_path.parent / path).resolve()
+        if not path.exists():
+            raise RuntimeError(f"Plate image not found: {path}")
+        specs.append(
+            PlateSpec(
+                path=path,
+                caption=str(item.get("caption") or ""),
+                after_text_snippet=str(item.get("after_text_snippet") or ""),
+            )
+        )
+    return specs
+
+
+def resolve_plates_for_render(
+    *,
+    plates_dir: Path | None,
+    plates_manifest: Path | None,
+    text_path: Path | None,
+    source_text: str,
+) -> tuple[list[PlateSpec], str]:
+    """Return plate specs and speech-safe source text.
+
+    Speech timing always uses clean text without ``[Illustration...]`` markers.
+    """
+    if plates_dir is None and plates_manifest is None:
+        return [], source_text
+
+    speech_text = source_text
+    markers_text: str | None = None
+
+    if ILLUSTRATION_MARKER_PATTERN.search(source_text):
+        markers_text = source_text
+        speech_text = normalize_text(strip_illustration_markers(source_text))
+
+    markers_path = resolve_markers_path(text_path)
+    if markers_text is None and markers_path is not None:
+        markers_text = markers_path.read_text(encoding="utf-8")
+
+    if plates_manifest is not None:
+        specs = load_plates_manifest(plates_manifest)
+        return specs, speech_text
+
+    assert plates_dir is not None
+    if not plates_dir.exists():
+        raise RuntimeError(f"Plates directory not found: {plates_dir}")
+    if markers_text is None:
+        raise RuntimeError(
+            "Illustrated mode needs --plates-manifest, illustration markers in --text, "
+            "or a sibling *_with_illustration_markers.txt next to --text"
+        )
+
+    manifest = build_plates_manifest(
+        plates_dir,
+        markers_text=markers_text,
+        book_dir=plates_dir.parent if text_path is None else text_path.parent,
+    )
+    specs = [
+        PlateSpec(
+            path=Path(str(item["path"])),
+            caption=str(item.get("caption") or ""),
+            after_text_snippet=str(item.get("after_text_snippet") or ""),
+        )
+        for item in manifest["plates"]  # type: ignore[index]
+    ]
+    return specs, speech_text
+
+
+def inject_image_blocks(blocks: list[Block], plates: list[PlateSpec], clean_text: str) -> list[Block]:
+    if not plates:
+        return blocks
+
+    spans = build_block_spans(blocks)
+    insertions: dict[int, list[PlateSpec]] = {}
+    for plate in plates:
+        if not plate.path.exists():
+            raise RuntimeError(f"Plate image not found: {plate.path}")
+        offset = locate_snippet_offset(clean_text, plate.after_text_snippet)
+        host_index = blocks[0].index if blocks else 0
+        for start, end, block in spans:
+            if start <= offset <= end:
+                host_index = block.index
+                break
+            if offset >= end:
+                host_index = block.index
+        insertions.setdefault(host_index, []).append(plate)
+
+    merged: list[Block] = []
+    for block in blocks:
+        merged.append(block)
+        for plate in insertions.get(block.index, []):
+            merged.append(
+                Block(
+                    index=-1,
+                    kind="image",
+                    text=str(plate.path),
+                    source_text="",
+                    word_count=IMAGE_WORD_COUNT,
+                    caption=plate.caption,
+                )
+            )
+
+    for index, block in enumerate(merged):
+        block.index = index
+    return merged
+
+
 def probe_audio_duration(audio_path: Path) -> float:
     ffprobe_path = shutil.which("ffprobe")
     if ffprobe_path:
@@ -799,6 +1185,10 @@ def build_block_spans(blocks: list[Block]) -> list[tuple[int, int, Block]]:
     spans: list[tuple[int, int, Block]] = []
     cursor = 0
     for block in blocks:
+        if block.kind == "image":
+            # Zero-width: keep speech character offsets aligned with clean TTS text.
+            spans.append((cursor, cursor, block))
+            continue
         start = cursor
         end = start + len(block.source_text)
         spans.append((start, end, block))
@@ -811,6 +1201,10 @@ def build_chapters(block_spans: list[tuple[int, int, Block]]) -> list[Chapter]:
     current_chapter: Chapter | None = None
 
     for start_offset, end_offset, block in block_spans:
+        if block.kind == "image":
+            if current_chapter is not None:
+                current_chapter.end_block_index = block.index
+            continue
         chapter_boundary = is_chapter_heading_block(block.source_text)
         if chapter_boundary or current_chapter is None:
             if current_chapter is not None:
@@ -1193,7 +1587,12 @@ def build_chapter_pause_audio(
 
 
 def assign_block_timing(blocks: list[Block], total_duration: float) -> None:
-    weights = [max(6 if block.kind == "heading" else 20, block.word_count) for block in blocks]
+    weights = [
+        max(IMAGE_WORD_COUNT, block.word_count)
+        if block.kind == "image"
+        else max(6 if block.kind == "heading" else 20, block.word_count)
+        for block in blocks
+    ]
     total_weight = sum(weights)
     min_duration = min(2.2, total_duration / max(1, len(blocks)))
     base_total = min_duration * len(blocks)
@@ -1282,8 +1681,17 @@ def assign_line_source_spans(
             searchable_chars.pop()
             searchable_offsets.pop()
 
+        if block.kind == "image" or not searchable_chars:
+            for line in ordered_lines:
+                line.source_start = block_start_offset
+                line.source_end = block_start_offset
+            continue
+
         searchable_text = "".join(searchable_chars)
         if not searchable_text:
+            for line in ordered_lines:
+                line.source_start = block_start_offset
+                line.source_end = block_start_offset
             continue
 
         search_start = 0
@@ -1312,6 +1720,50 @@ def assign_line_source_spans(
             line.source_end = block_start_offset + max(source_end, next_local_start)
 
     return sorted(line_layouts, key=lambda item: (item.source_start, item.line_index, item.index))
+
+
+def expand_image_line_timing(line_layouts: list[LineLayout], blocks: list[Block]) -> list[LineLayout]:
+    """Give illustration lines a brief pause so scroll lingers on the plate."""
+    if not line_layouts:
+        return line_layouts
+
+    block_by_index = {block.index: block for block in blocks}
+    pause = max(0.75, float(IMAGE_PAUSE_SECONDS))
+
+    for index, line in enumerate(line_layouts):
+        block = block_by_index.get(line.block_index)
+        if block is None or block.kind != "image":
+            continue
+
+        previous_line = next(
+            (
+                candidate
+                for candidate in reversed(line_layouts[:index])
+                if block_by_index.get(candidate.block_index) is not None
+                and block_by_index[candidate.block_index].kind != "image"
+            ),
+            None,
+        )
+        next_line = next(
+            (
+                candidate
+                for candidate in line_layouts[index + 1 :]
+                if block_by_index.get(candidate.block_index) is not None
+                and block_by_index[candidate.block_index].kind != "image"
+            ),
+            None,
+        )
+        start = previous_line.end if previous_line is not None else line.start
+        if next_line is not None and next_line.start > start:
+            end = min(next_line.start, start + pause)
+        else:
+            end = start + pause
+        line.start = start
+        line.end = max(start + 0.01, end)
+        block.start = line.start
+        block.end = line.end
+
+    return line_layouts
 
 
 def map_source_offset_to_time(
@@ -1703,7 +2155,45 @@ def layout_document(
     validate_font_metrics(font_name, "heading", heading_size, heading_line_height)
     validate_font_metrics(font_name, "paragraph", paragraph_size, paragraph_line_height)
 
+    caption_font = resolve_font(font_name, max(28, int(round(paragraph_size * 0.62))))
+    caption_line_height = measure_line_height(draw, caption_font)
+    max_image_height = max(160, int(round(viewport_height * 0.85)))
+
     for block in blocks:
+        if block.kind == "image":
+            cursor_y += max(28, int(round(paragraph_size * 0.55)))
+            display_width, display_height = measure_plate_display_size(
+                Path(block.text),
+                content_width=text_width,
+                max_height=max_image_height,
+            )
+            caption_lines: list[str] = []
+            caption_height = 0
+            if block.caption.strip():
+                wrapped_caption = wrap_text(draw, caption_font, block.caption.strip(), text_width)
+                caption_lines = wrapped_caption.splitlines() if wrapped_caption else [block.caption.strip()]
+                caption_height = len(caption_lines) * caption_line_height + max(8, int(round(paragraph_size * 0.12)))
+
+            block_lines = [
+                LineLayout(
+                    index=line_index,
+                    block_index=block.index,
+                    line_index=0,
+                    text="",
+                    top_y=cursor_y,
+                    height=display_height + caption_height,
+                    width=display_width,
+                    word_count=max(IMAGE_WORD_COUNT, block.word_count),
+                )
+            ]
+            line_layouts.append(block_lines[0])
+            line_index += 1
+            block.top_y = cursor_y
+            block.height = display_height + caption_height
+            layouts.append(LayoutBlock(block=block, font=caption_font, spacing=0, lines=block_lines))
+            cursor_y = cursor_y + block.height + max(40, int(round(paragraph_size * 0.9)))
+            continue
+
         if block.kind == "heading":
             cursor_y += max(24, int(round(heading_size * 0.45)))
             font = heading_font
@@ -1716,7 +2206,7 @@ def layout_document(
 
         wrapped = wrap_text(draw, font, block.text, text_width)
         wrapped_lines = wrapped.splitlines() if wrapped else [block.text]
-        block_lines: list[LineLayout] = []
+        block_lines = []
         line_cursor_y = cursor_y
 
         for wrapped_line_index, line_text in enumerate(wrapped_lines):
@@ -1753,14 +2243,46 @@ def layout_document(
     return total_height, layouts, line_layouts
 
 
+def measure_plate_display_size(image_path: Path, *, content_width: int, max_height: int) -> tuple[int, int]:
+    with Image.open(image_path) as plate:
+        width, height = plate.size
+    if width <= 0 or height <= 0:
+        return max(1, content_width), max(1, min(max_height, content_width))
+    scale = min(content_width / float(width), max_height / float(height), 1.0)
+    return max(1, int(round(width * scale))), max(1, int(round(height * scale)))
+
+
 def build_document_image(layout_blocks: list[LayoutBlock], width: int, total_height: int, seed: int) -> Image.Image:
     image = build_paper_background_image(width, total_height, seed)
     draw = ImageDraw.Draw(image)
     left_margin = resolve_horizontal_margin(width)
+    content_width = max(240, width - (left_margin * 2))
 
     for item in layout_blocks:
         block = item.block
         font = item.font
+
+        if block.kind == "image":
+            plate_path = Path(block.text)
+            with Image.open(plate_path) as plate:
+                original_width, original_height = plate.size
+                display_width = max(1, item.lines[0].width if item.lines else content_width)
+                scale = display_width / float(max(1, original_width))
+                display_height = max(1, int(round(original_height * scale)))
+                plate = plate.convert("RGBA").resize((display_width, display_height), Image.Resampling.LANCZOS)
+                paste_x = left_margin + max(0, (content_width - display_width) // 2)
+                image.alpha_composite(plate, (paste_x, block.top_y))
+            if block.caption.strip():
+                wrapped_caption = wrap_text(draw, font, block.caption.strip(), content_width)
+                caption_lines = wrapped_caption.splitlines() if wrapped_caption else [block.caption.strip()]
+                caption_y = block.top_y + display_height + 8
+                caption_fill = (70, 48, 30, 255)
+                for caption_line in caption_lines:
+                    caption_width = measure_text_width(draw, font, caption_line)
+                    caption_x = left_margin + max(0, (content_width - caption_width) // 2)
+                    draw.text((caption_x, caption_y), caption_line, font=font, fill=caption_fill)
+                    caption_y += measure_line_height(draw, font)
+            continue
 
         if block.kind == "heading":
             fill = (59, 39, 24, 255)
@@ -2246,6 +2768,22 @@ def parse_args() -> argparse.Namespace:
             "When omitted, no chapters file is written and rendering is unaffected."
         ),
     )
+    parser.add_argument(
+        "--plates-dir",
+        type=Path,
+        help=(
+            "Optional directory of book illustration images. When set, embeds plates "
+            "into the scrolling document at marker positions (illustrated video style)."
+        ),
+    )
+    parser.add_argument(
+        "--plates-manifest",
+        type=Path,
+        help=(
+            "Optional JSON manifest {plates:[{path, caption, after_text_snippet}]}. "
+            "When omitted with --plates-dir, auto-built from markers + plates + source.htm."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -2279,6 +2817,13 @@ def main() -> int:
     if args.kokoro_segment_dir and not args.kokoro_segment_dir.exists():
         print(f"Kokoro segment directory not found: {args.kokoro_segment_dir}", file=sys.stderr)
         return 1
+    if args.plates_dir is not None and not args.plates_dir.exists():
+        print(f"Plates directory not found: {args.plates_dir}", file=sys.stderr)
+        return 1
+    if args.plates_manifest is not None and not args.plates_manifest.exists():
+        print(f"Plates manifest not found: {args.plates_manifest}", file=sys.stderr)
+        return 1
+    plates_enabled = args.plates_dir is not None or args.plates_manifest is not None
 
     chunk_text_entries = load_chunk_text_entries(args.chunk_text_dir) if args.chunk_text_dir is not None else None
     if args.chunk_audio_dir is not None:
@@ -2311,7 +2856,19 @@ def main() -> int:
         source_text = read_text_file(args.text)
 
     try:
+        plate_specs: list[PlateSpec] = []
+        if plates_enabled:
+            plate_specs, source_text = resolve_plates_for_render(
+                plates_dir=args.plates_dir,
+                plates_manifest=args.plates_manifest,
+                text_path=args.text,
+                source_text=source_text,
+            )
+            print(f"Illustrated mode: embedding {len(plate_specs)} plate(s)", file=sys.stderr)
+
         blocks = parse_blocks(source_text)
+        if plate_specs:
+            blocks = inject_image_blocks(blocks, plate_specs, source_text)
         block_spans = build_block_spans(blocks)
         chapters = build_chapters(block_spans)
         chunk_timings: list[ChunkTiming] | None = None
@@ -2457,6 +3014,10 @@ def main() -> int:
             else:
                 line_layouts = assign_line_timing(layout_blocks)
                 active_line_timing_used = "weighted_blocks"
+                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+
+            if plate_specs:
+                line_layouts = expand_image_line_timing(line_layouts, blocks)
                 render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
 
             if active_line_warning:

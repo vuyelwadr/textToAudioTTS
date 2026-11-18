@@ -62,6 +62,16 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--active-line-asr-cache-dir", type=Path)
     parser.add_argument("--active-line-asr-workers", default="auto")
+    parser.add_argument(
+        "--plates-dir",
+        type=Path,
+        help="Optional book illustration directory (illustrated scrolling-text video)",
+    )
+    parser.add_argument(
+        "--plates-manifest",
+        type=Path,
+        help="Optional plates manifest JSON for illustrated scrolling-text video",
+    )
     return parser.parse_args()
 
 
@@ -185,6 +195,11 @@ def build_command(
         command.extend(["--active-line-asr-workers", args.active_line_asr_workers])
         if args.active_line_asr_cache_dir is not None:
             command.extend(["--active-line-asr-cache-dir", str(args.active_line_asr_cache_dir)])
+
+    if args.plates_dir is not None:
+        command.extend(["--plates-dir", str(args.plates_dir)])
+    if args.plates_manifest is not None:
+        command.extend(["--plates-manifest", str(args.plates_manifest)])
 
     return command
 

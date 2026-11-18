@@ -138,6 +138,8 @@ def _audit_chunk_task(
     min_current_score: float,
     min_expected_ratio: float,
     min_actual_ratio_for_truncation: float,
+    decoder_ceiling_seconds: float,
+    min_expected_ratio_hard: float,
 ) -> dict[str, object]:
     if device == "cpu":
         os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -218,9 +220,29 @@ def _audit_chunk_task(
     elif prefix_replay is not None:
         status = "replays_previous_chunk"
         blocking_reasons.append(f"audio begins with previous chunk {prefix_replay['previous_chunk_index']} tail")
+    elif decoder_ceiling_seconds > 0 and duration >= decoder_ceiling_seconds:
+        # Qwen3-TTS stops at its fixed 2048 audio-token ceiling (163.84 s at
+        # 12.5 Hz). A chunk at/above that duration almost always means the
+        # decoder ran away or never emitted EOS, so the audio is unusable even
+        # when the partial transcript happens to align.
+        status = "decoder_ceiling"
+        blocking_reasons.append(
+            f"audio duration {duration:.2f}s reached the decoder ceiling "
+            f"(>= {decoder_ceiling_seconds:.2f}s); generation likely ran away or was truncated"
+        )
     elif current_score.score < min_current_score:
         status = "low_match"
         blocking_reasons.append(f"current chunk score {current_score.score:.3f} below threshold {min_current_score:.3f}")
+    elif min_expected_ratio_hard > 0 and current_score.expected_ratio < min_expected_ratio_hard:
+        # A runaway / heavily damaged take can have a low transcript
+        # self-match ratio too, which makes the truncation branch below miss
+        # it. Coverage this low means large parts of the chunk text were never
+        # spoken, so regenerate regardless of the transcript self-match.
+        status = "low_coverage"
+        blocking_reasons.append(
+            "audio covered too little of the expected chunk text "
+            f"({current_score.expected_ratio:.3f} < {min_expected_ratio_hard:.3f})"
+        )
     elif (
         current_score.expected_ratio < min_expected_ratio
         and current_score.actual_ratio >= min_actual_ratio_for_truncation
@@ -279,9 +301,11 @@ def audit_chunk_alignment(
     trim_min_tokens: int = 6,
     candidate_margin: float = 0.08,
     replay_margin: float = 0.05,
-    min_current_score: float = 0.55,
+    min_current_score: float = 0.70,
     min_expected_ratio: float = 0.80,
     min_actual_ratio_for_truncation: float = 0.85,
+    decoder_ceiling_seconds: float = 158.0,
+    min_expected_ratio_hard: float = 0.65,
     progress_every: int = 10,
     workers: str | int = "auto",
 ) -> dict:
@@ -378,6 +402,8 @@ def audit_chunk_alignment(
                     min_current_score=min_current_score,
                     min_expected_ratio=min_expected_ratio,
                     min_actual_ratio_for_truncation=min_actual_ratio_for_truncation,
+                    decoder_ceiling_seconds=decoder_ceiling_seconds,
+                    min_expected_ratio_hard=min_expected_ratio_hard,
                 )
             )
     else:
@@ -397,6 +423,8 @@ def audit_chunk_alignment(
                     min_current_score=min_current_score,
                     min_expected_ratio=min_expected_ratio,
                     min_actual_ratio_for_truncation=min_actual_ratio_for_truncation,
+                    decoder_ceiling_seconds=decoder_ceiling_seconds,
+                    min_expected_ratio_hard=min_expected_ratio_hard,
                 )
                 for task in tasks
             ]
@@ -420,6 +448,13 @@ def audit_chunk_alignment(
         "transcription_model": transcription_model,
         "device": resolved_device,
         "corrected_text_dir": str(corrected_text_dir),
+        "thresholds": {
+            "min_current_score": min_current_score,
+            "min_expected_ratio": min_expected_ratio,
+            "min_actual_ratio_for_truncation": min_actual_ratio_for_truncation,
+            "decoder_ceiling_seconds": decoder_ceiling_seconds,
+            "min_expected_ratio_hard": min_expected_ratio_hard,
+        },
         "chunks": results,
     }
     summary_path = report_dir / "audit_summary.json"
@@ -439,7 +474,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--previous-tail-tokens", type=int, default=160, help="How many tokens from the previous chunk tail to test for replay")
     parser.add_argument("--trim-min-chars", type=int, default=80, help="Minimum leading character skip before emitting trimmed video text")
     parser.add_argument("--trim-min-tokens", type=int, default=6, help="Minimum leading token skip before emitting trimmed video text")
-    parser.add_argument("--min-current-score", type=float, default=0.55, help="Minimum current-chunk F1 score before the chunk is marked blocking")
+    parser.add_argument("--min-current-score", type=float, default=0.70, help="Minimum current-chunk F1 score before the chunk is marked blocking")
     parser.add_argument(
         "--min-expected-ratio",
         type=float,
@@ -451,6 +486,25 @@ def parse_args() -> argparse.Namespace:
         type=float,
         default=0.85,
         help="Minimum transcript self-match ratio before a low expected-ratio chunk is treated as truncation",
+    )
+    parser.add_argument(
+        "--decoder-ceiling-seconds",
+        type=float,
+        default=158.0,
+        help=(
+            "Mark a chunk blocking when its audio reaches this duration. Qwen3-TTS "
+            "has a fixed 2048-token / 163.84 s cap; near-cap audio means the take "
+            "ran away. Set 0 to disable."
+        ),
+    )
+    parser.add_argument(
+        "--min-expected-ratio-hard",
+        type=float,
+        default=0.65,
+        help=(
+            "Mark a chunk blocking when this fraction of its expected words is "
+            "missing, regardless of transcript self-match. Set 0 to disable."
+        ),
     )
     parser.add_argument("--workers", default="auto", help="Parallel worker count for chunk audit, or 'auto'")
     return parser.parse_args()
@@ -475,6 +529,8 @@ def main() -> int:
         min_current_score=args.min_current_score,
         min_expected_ratio=args.min_expected_ratio,
         min_actual_ratio_for_truncation=args.min_actual_ratio_for_truncation,
+        decoder_ceiling_seconds=args.decoder_ceiling_seconds,
+        min_expected_ratio_hard=args.min_expected_ratio_hard,
         workers=args.workers,
     )
     print(json.dumps({

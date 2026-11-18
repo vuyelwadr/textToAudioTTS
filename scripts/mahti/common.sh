@@ -322,18 +322,24 @@ pip_install_pytorch_no_module() {
     # ensure_python310_plus, which is PEP 668 "externally managed" -- this is
     # a single-user HPC scratch install, not a shared system Python, so
     # override that.
-    if python -c 'import torch' >/dev/null 2>&1; then
+    # Pin 2.9.x: unpinned upgrades landed 2.11 on Roihu and broke
+    # qwen3_faster_clone EOS (runaway 327.68s / silent-garbage chunks).
+    local want="2.9.1"
+    if python -c "import torch; raise SystemExit(0 if torch.__version__.startswith('${want}') else 1)" >/dev/null 2>&1; then
         return
     fi
 
     if command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
         # A visible NVIDIA GPU (e.g. Roihu's aarch64 Grace Hopper nodes);
         # PyPI's cu128 index ships CUDA-enabled wheels for aarch64 too.
-        python -m pip install --break-system-packages --upgrade torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+        python -m pip install --break-system-packages --upgrade \
+            "torch==${want}" "torchaudio==${want}" \
+            --index-url https://download.pytorch.org/whl/cu128
     else
         # No GPU on this node (e.g. Roihu's CPU-only partitions, which share
         # this same cluster name) -- a plain CPU build is all that's usable.
-        python -m pip install --break-system-packages --upgrade torch torchaudio
+        python -m pip install --break-system-packages --upgrade \
+            "torch==${want}" "torchaudio==${want}"
     fi
 }
 
