@@ -52,7 +52,7 @@ torch 2.9.1 pinned, video via `VIDEO_RENDER_MODE=submit_cpu` on Roihu `small`.
 | job | book | run label | job id |
 |---|---|---|---|
 | `talbot-rerun` | Mysticism and the New Physics | `full_20261119_v2` | 3217386 |
-| `pymander-qwen` | The Divine Pymander | `full_20261119_v1` | 3217387 |
+| `pymander-qwen` | The Divine Pymander | `full_20261119_v1` | 3217587 (resubmitted after a text fix) |
 | `kybalion-qwen` | The Kybalion | `full_20261119_v1` | 3217388 |
 
 Outputs (Roihu):
