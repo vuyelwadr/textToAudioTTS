@@ -138,3 +138,8 @@ test_output*/
 # Keep repo-level workspace organization docs/settings tracked
 !.vscode/
 !.vscode/settings.json
+
+# Local secrets (never commit)
+.env
+.env.*
+!.env.example
