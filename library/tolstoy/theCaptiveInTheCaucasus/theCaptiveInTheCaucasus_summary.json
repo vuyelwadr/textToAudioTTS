@@ -1,0 +1,19 @@
+{
+  "item": {
+    "index": 26,
+    "video_id": "HbM3Pk8t_fE",
+    "title": "The Captive in the Caucasus. A Short Story by Leo Tolstoy",
+    "duration": 4034,
+    "url": "https://www.youtube.com/watch?v=HbM3Pk8t_fE",
+    "slug": "theCaptiveInTheCaucasus"
+  },
+  "item_dir": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus",
+  "raw_audio": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/raw_audio/theCaptiveInTheCaucasus.webm",
+  "wav_audio": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/video_work/theCaptiveInTheCaucasus_audio_16k.wav",
+  "transcript_json": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/theCaptiveInTheCaucasusTranscript.json",
+  "transcript_txt": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/theCaptiveInTheCaucasusTranscript.txt",
+  "text": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/theCaptiveInTheCaucasus.txt",
+  "chunks": 64,
+  "joined_audio": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/video_work/theCaptiveInTheCaucasus_chunk_audio_joined.wav",
+  "mp4": "/path/to/textToAudioTTS/library/tolstoy/theCaptiveInTheCaucasus/theCaptiveInTheCaucasus_neuralsurfer.mp4"
+}

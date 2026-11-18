@@ -1,4 +1,5 @@
 import os
+import glob
 import numpy as np
 import multiprocessing
 import warnings
@@ -22,22 +23,39 @@ warnings.filterwarnings("ignore", category=FutureWarning,
                         module="torch.nn.utils.weight_norm")
 
 # Constants - Moved to top for easier configuration
-DEFAULT_OUTPUT_DIR = 'atlantis/output_joined'
-DEFAULT_FILE_NAME = 'atlantis/atlantis_join.txt'
+DEFAULT_OUTPUT_DIR = 'library/atlantis/output_joined'
+DEFAULT_FILE_NAME = 'library/atlantis/atlantis_join.txt'
 BATCH_SIZE = 10  # Process chunks in batches for better performance
 MAX_THREADS_PER_PROCESS = 2  # Limit threads per process to avoid memory issues
 VOICE_TO_USE = 'af_alloy'  # Default voice
 LANG_CODE = 'a'  # 'a' for English
 SAMPLE_RATE = 24020
-USE_GPU = torch.cuda.is_available()  # Auto-detect GPU
 
-# Available voices to try
-AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'af_sunny', 'af_peaceful']
+if torch.backends.mps.is_available():
+    DEVICE = torch.device('mps')
+elif torch.cuda.is_available():
+    DEVICE = torch.device('cuda')
+else:
+    DEVICE = torch.device('cpu')
+
+USE_ACCELERATOR = DEVICE.type != 'cpu'
+
+# Tested voices that currently resolve against the upstream Kokoro weights.
+AVAILABLE_VOICES = ['af_alloy', 'af_heart', 'am_adam', 'am_puck', 'bm_fable']
 
 # Human-like speech parameters
 PITCH_VARIANCE = 0.0  # Add natural pitch variation
 BREATHINESS = 0.0    # Add slight breathiness
 PAUSE_FACTOR = 1.0    # Slightly longer pauses at punctuation
+
+def clear_device_cache():
+    if DEVICE.type == 'cuda':
+        torch.cuda.empty_cache()
+    elif DEVICE.type == 'mps' and hasattr(torch, 'mps'):
+        try:
+            torch.mps.empty_cache()
+        except Exception:
+            pass
 
 def derive_output_dir(input_file_path):
     """Derive an output directory based on the input file path"""
@@ -78,8 +96,7 @@ def get_pipeline(lang_code, model=True):
         if model:
             # Optimize for batch processing
             cached_pipelines[key].model.eval()  # Ensure model is in evaluation mode
-            if USE_GPU:
-                cached_pipelines[key].model.cuda()
+            cached_pipelines[key].model.to(DEVICE)
     return cached_pipelines[key]
 
 # Improved text chunking with LRU cache for phoneme generation
@@ -267,9 +284,10 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
     start_time = time.time()
     pipeline = get_pipeline(LANG_CODE, model=True)
     
-    # Move model to GPU if available
-    if USE_GPU and not next(pipeline.model.parameters()).is_cuda:
-        pipeline.model.cuda()
+    # Ensure the model is on the selected accelerator before generation starts.
+    model_device = next(pipeline.model.parameters()).device
+    if model_device != DEVICE:
+        pipeline.model.to(DEVICE)
     
     filepaths = []
     total_segments = len(batch_data)
@@ -301,26 +319,23 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
             for i, result in enumerate(generator):
                 filepath = os.path.join(output_dir, f'segment_{global_segment_index}_{i}.wav')
                 # Convert to numpy and save
-                if USE_GPU:
+                if getattr(result.audio, 'device', torch.device('cpu')).type != 'cpu':
                     audio_data = result.audio.cpu().numpy()
                 else:
                     audio_data = result.audio.numpy()
                 
-                # Apply human-like post-processing - this is where we add the effects
-                # that would have been handled by the parameters if they were supported
+                # Keep the mastered output clean and prevent accidental clipping.
                 try:
                     audio_data = apply_human_audio_effects(audio_data)
                 except Exception as e:
                     print(f"Warning: Audio effects failed: {e}")
                 
-                sf.write(filepath, audio_data, SAMPLE_RATE)
+                sf.write(filepath, audio_data, SAMPLE_RATE, subtype='PCM_24')
                 filepaths.append(filepath)
         except Exception as e:
             print(f"Error generating audio for segment {global_segment_index}: {str(e)}")
     
-    # Clear CUDA cache after batch processing
-    if USE_GPU:
-        torch.cuda.empty_cache()
+    clear_device_cache()
     
     # Mark batch as completed
     complete_batch(progress_tracker, process_id)
@@ -329,21 +344,17 @@ def generate_audio_batch(process_id, batch_index, batch_data, total_batches, tot
     return filepaths
 
 def apply_human_audio_effects(audio_data):
-    """Apply subtle effects to make audio sound more human"""
+    """Keep generated audio clean while guarding against clipping."""
     try:
-        # Add slight volume variation (human speech isn't perfectly consistent)
-        volume_envelope = np.linspace(0.98, 1.02, len(audio_data))
-        audio_data = audio_data * volume_envelope
-        
-        # Add very slight noise floor for more natural sound
-        noise = np.random.normal(0, 0.0005, len(audio_data))
-        audio_data = audio_data + noise
-        
+        audio_data = np.asarray(audio_data, dtype=np.float32)
+        peak = float(np.max(np.abs(audio_data))) if len(audio_data) else 0.0
+        if peak > 0.999:
+            audio_data = audio_data * (0.999 / peak)
         return audio_data
     except Exception as e:
         # Return original audio if processing fails
         print(f"Audio post-processing failed: {e}")
-        return audio_data
+        return np.asarray(audio_data, dtype=np.float32)
 
 def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
     """Process a text file and convert it to audio chunks"""
@@ -380,7 +391,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         print(f"Created {total_batches} batches for processing")
         
         # Set up for single-process execution
-        print(f"Using single process for audio generation on {'GPU' if USE_GPU else 'CPU'}")
+        print(f"Using single process for audio generation on {DEVICE.type.upper()}")
         
         # Create simplified progress tracker
         start_time = time.time()
@@ -408,9 +419,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         
         print(f"Generated {len(all_filepaths)} audio segments in {time.time() - start_time:.2f} seconds")
         
-        # Clean up GPU memory
-        if USE_GPU:
-            torch.cuda.empty_cache()
+        clear_device_cache()
         gc.collect()
         
         return all_filepaths
@@ -419,7 +428,7 @@ def process_file(file_path, voice=VOICE_TO_USE, output_dir=None):
         print(f"Error processing file: {str(e)}")
         return []
 
-def combine_audio_segments(directory, output_filename="combined_audio.wav"):
+def combine_audio_segments(directory, output_filename="combined_audio.wav", pattern="segment_*.wav"):
     """
     Combine all audio segments in the specified directory into one file.
     
@@ -432,28 +441,25 @@ def combine_audio_segments(directory, output_filename="combined_audio.wav"):
     """
     try:
         print(f"Looking for audio segments in {directory}...")
-        # Find all WAV files in the directory
-        segment_files = [f for f in os.listdir(directory) if f.endswith('.wav') and 'segment_' in f]
-        
+        # Find all matching WAV files in the directory.
+        segment_files = glob.glob(os.path.join(directory, pattern))
+
         if not segment_files:
             print(f"No audio segments found in {directory}")
             return None
-        
+
+        segment_files.sort(key=lambda path: (
+            int(re.search(r"(\d+)", os.path.basename(path)).group(1))
+            if re.search(r"(\d+)", os.path.basename(path))
+            else -1,
+            os.path.basename(path),
+        ))
+
         print(f"Found {len(segment_files)} audio segments")
         
-        # Get full paths
-        filepaths = [os.path.join(directory, f) for f in segment_files]
-        
-        # Sort filepaths by segment number to ensure correct order
-        try:
-            # First try with the expected pattern
-            filepaths.sort(key=lambda x: int(re.search(r'segment_(\d+)_', x).group(1)))
-            print(f"Successfully sorted {len(filepaths)} audio files")
-        except (AttributeError, TypeError) as e:
-            # Fallback to simple string sort if regex fails
-            print(f"Warning: Could not extract segment numbers ({e}), falling back to filename sorting")
-            filepaths.sort()
-        
+        filepaths = segment_files
+        print(f"Successfully sorted {len(filepaths)} audio files")
+
         # Print the first few filepaths to verify sorting
         if filepaths:
             print(f"First few files to be combined: {filepaths[:min(3, len(filepaths))]}")
@@ -474,7 +480,12 @@ def combine_audio_segments(directory, output_filename="combined_audio.wav"):
             
             # Save combined audio
             combined_filepath = os.path.join(directory, output_filename)
-            sf.write(combined_filepath, combined_audio, sample_rate_to_use if 'sample_rate_to_use' in locals() else SAMPLE_RATE)
+            sf.write(
+                combined_filepath,
+                np.asarray(combined_audio, dtype=np.float32),
+                sample_rate_to_use if 'sample_rate_to_use' in locals() else SAMPLE_RATE,
+                subtype='PCM_24',
+            )
             print(f"Combined audio saved to: {combined_filepath}")
             return combined_filepath
         else:
@@ -502,13 +513,19 @@ def main():
                         help="Only combine existing audio segments from the specified directory")
     parser.add_argument("--output-name", type=str, default="combined_audio.wav",
                         help="Name for the combined audio file (default: combined_audio.wav)")
+    parser.add_argument("--combine-pattern", type=str, default="segment_*.wav",
+                        help="Glob pattern used when combining existing segments (default: segment_*.wav)")
     
     args = parser.parse_args()
     
     # Handle combine-only mode
     if args.combine_only:
         if os.path.isdir(args.combine_only):
-            combined_file = combine_audio_segments(args.combine_only, args.output_name)
+            combined_file = combine_audio_segments(
+                args.combine_only,
+                args.output_name,
+                pattern=args.combine_pattern,
+            )
             if combined_file:
                 print(f"Successfully combined audio segments into: {combined_file}")
             else:
@@ -523,7 +540,7 @@ def main():
     output_dir = args.output if args.output is not None else derive_output_dir(args.file)
     
     print(f"Starting text-to-speech conversion with Kokoro TTS")
-    print(f"Using {'GPU' if USE_GPU else 'CPU'} for inference")
+    print(f"Using {DEVICE.type.upper()} for inference")
     print(f"Processing file: {args.file}")
     print(f"Using voice: {args.voice}")
     print(f"Output directory: {output_dir}")
@@ -540,4 +557,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-

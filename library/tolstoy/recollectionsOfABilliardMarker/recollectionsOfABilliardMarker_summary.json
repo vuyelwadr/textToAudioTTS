@@ -1,0 +1,19 @@
+{
+  "item": {
+    "index": 23,
+    "video_id": "3i9UkNKourk",
+    "title": "Recollections of a Billiard Marker: An Insightful Short Story into Human Nature by Leo Tolstoy",
+    "duration": 2466,
+    "url": "https://www.youtube.com/watch?v=3i9UkNKourk",
+    "slug": "recollectionsOfABilliardMarker"
+  },
+  "item_dir": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker",
+  "raw_audio": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/raw_audio/recollectionsOfABilliardMarker.webm",
+  "wav_audio": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/video_work/recollectionsOfABilliardMarker_audio_16k.wav",
+  "transcript_json": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/recollectionsOfABilliardMarkerTranscript.json",
+  "transcript_txt": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/recollectionsOfABilliardMarkerTranscript.txt",
+  "text": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/recollectionsOfABilliardMarker.txt",
+  "chunks": 39,
+  "joined_audio": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/video_work/recollectionsOfABilliardMarker_chunk_audio_joined.wav",
+  "mp4": "/path/to/textToAudioTTS/library/tolstoy/recollectionsOfABilliardMarker/recollectionsOfABilliardMarker_neuralsurfer.mp4"
+}

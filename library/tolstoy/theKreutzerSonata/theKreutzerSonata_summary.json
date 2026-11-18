@@ -1,0 +1,19 @@
+{
+  "item": {
+    "index": 17,
+    "video_id": "XP4P-fGq4OE",
+    "title": "The Kreutzer Sonata: Leo Tolstoy's Classic and Famous Novella",
+    "duration": 12373,
+    "url": "https://www.youtube.com/watch?v=XP4P-fGq4OE",
+    "slug": "theKreutzerSonata"
+  },
+  "item_dir": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata",
+  "raw_audio": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/raw_audio/theKreutzerSonata.webm",
+  "wav_audio": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/video_work/theKreutzerSonata_audio_16k.wav",
+  "transcript_json": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/theKreutzerSonataTranscript.json",
+  "transcript_txt": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/theKreutzerSonataTranscript.txt",
+  "text": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/theKreutzerSonata.txt",
+  "chunks": 197,
+  "joined_audio": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/video_work/theKreutzerSonata_chunk_audio_joined.wav",
+  "mp4": "/path/to/textToAudioTTS/library/tolstoy/theKreutzerSonata/theKreutzerSonata_neuralsurfer.mp4"
+}

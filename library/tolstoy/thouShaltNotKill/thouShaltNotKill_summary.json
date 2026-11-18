@@ -1,0 +1,19 @@
+{
+  "item": {
+    "index": 9,
+    "video_id": "GGv9PghX9u8",
+    "title": "\"Thou shalt not kill.\" An Insightful Essay by Leo Tolstoy",
+    "duration": 967,
+    "url": "https://www.youtube.com/watch?v=GGv9PghX9u8",
+    "slug": "thouShaltNotKill"
+  },
+  "item_dir": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill",
+  "raw_audio": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/raw_audio/thouShaltNotKill.webm",
+  "wav_audio": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/video_work/thouShaltNotKill_audio_16k.wav",
+  "transcript_json": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/thouShaltNotKillTranscript.json",
+  "transcript_txt": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/thouShaltNotKillTranscript.txt",
+  "text": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/thouShaltNotKill.txt",
+  "chunks": 15,
+  "joined_audio": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/video_work/thouShaltNotKill_chunk_audio_joined.wav",
+  "mp4": "/path/to/textToAudioTTS/library/tolstoy/thouShaltNotKill/thouShaltNotKill_neuralsurfer.mp4"
+}
