@@ -71,7 +71,8 @@ def trash_existing(drive: DriveClient, name: str, folder_id: str) -> None:
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--parent", default="1hwBGIjlCFDitWVfP23-jkRyyPDeMGkRK", help="Drive Books folder id")
-    parser.add_argument("--folder-name", required=True)
+    parser.add_argument("--folder-name", required=False)
+    parser.add_argument("--folder-id", default=None, help="Use this existing Drive folder directly")
     parser.add_argument("--remote", action="append", default=[], help="Absolute Roihu file path")
     parser.add_argument("--replace", action="store_true", help="Trash an existing same-name file before upload")
     parser.add_argument("--authuser", type=int, default=0)
@@ -79,7 +80,13 @@ def main() -> int:
 
     ensure_remote_uploader()
     drive = DriveClient(authuser=args.authuser)
-    folder_id = ensure_folder(drive, args.folder_name, args.parent)
+    if args.folder_id:
+        folder_id = args.folder_id
+        print(f"[use] folder id={folder_id} {drive.drive_meta(folder_id, fields='id,name,parents')}")
+    else:
+        if not args.folder_name:
+            raise SystemExit("pass --folder-name or --folder-id")
+        folder_id = ensure_folder(drive, args.folder_name, args.parent)
     for remote in args.remote:
         if args.replace:
             trash_existing(drive, Path(remote).name, folder_id)

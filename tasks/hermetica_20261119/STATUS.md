@@ -95,5 +95,17 @@ New subfolders created 2026-11-19:
 | The Divine Pymander | `1AlaX11Ui07jFjgo_lrIiDAaIM0_IjrMi` |
 | The Kybalion | `14P0LHOGFbeBZmapwjKfFvI_eYNqVj-wE` |
 
-`tasks/hermetica_20261119/upload_to_drive.py --folder-name ... --remote ...`
-creates/reuses a subfolder and streams the mp4 from Roihu to Drive.
+`tasks/hermetica_20261119/upload_to_drive.py --folder-id ... --remote ...`
+streams the mp4 from Roihu to Drive. Pass `--replace` to trash an existing
+same-name file first (recoverable from Drive trash).
+
+Uploaded:
+
+| book | Drive file id | size |
+|---|---|---|
+| The Kybalion | `1UjR0XeHmxdJ33ZOiDFq0aXS9r_j4fXtE` | 1,945,740,940 B |
+
+Note: the Drive name search did not consistently return the newly-created
+empty subfolders, so the first Kybalion upload created a duplicate folder.
+The file was moved into the original `14P0...` folder and the duplicate was
+trashed; later uploads pass `--folder-id` explicitly.
