@@ -105,6 +105,19 @@ Uploaded:
 |---|---|---|
 | The Kybalion | `1UjR0XeHmxdJ33ZOiDFq0aXS9r_j4fXtE` | 1,945,740,940 B |
 
+Final render checks:
+
+| book | duration | size | streams |
+|---|---|---|---|
+| Mysticism and the New Physics | 5:58:05 | 3.4 GB | 1080p24 + AAC 24 kHz mono |
+| The Divine Pymander | 3:05:02 | 1.6 GB | 1080p24 + AAC 24 kHz mono |
+| The Kybalion | 3:18:23 | 1.9 GB | 1080p24 + AAC 24 kHz mono |
+
+The old 10:31 error is gone: the new Talbot chunk 14 is a normal 42.48 s
+take, and 10:31 now falls inside chunk 15 (starts 10:23, 40.96 s, ASR score
+0.950, coverage 0.955, status `ok`).
+
+
 Note: the Drive name search did not consistently return the newly-created
 empty subfolders, so the first Kybalion upload created a duplicate folder.
 The file was moved into the original `14P0...` folder and the duplicate was
