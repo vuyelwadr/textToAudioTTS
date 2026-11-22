@@ -41,6 +41,23 @@ Roihu, `gpumedium`, 2× GH200, 48 CPUs, `CHUNK_SIZE=850`, `AUDIT_CHUNKS=1`,
 | `freshwater-qwen` | Freshwater | 476 | 3318597 |
 | `steiner-qwen` | An Outline of Esoteric Science | 1004 | 3318598 |
 
+First attempt results: Kafka and Freshwater TTS + audit completed (0 blocking),
+but both CPU video jobs failed with `Disk quota exceeded`; Steiner's TTS job
+also hit the full 250 GB scratch quota at `run_chunks.sh`. The scratch mount
+was at 250/250 GB.
+
+Recovery: deleted the already-uploaded Talbot/Kybalion/Pymander render trees
+and the two partial MP4s, freeing 13 GB. Resubmitted:
+
+| job | purpose | job id |
+|---|---|---|
+| `kafka-video` | reuse Kafka render, submit CPU video | 3321196 |
+| `freshwater-video` | reuse Freshwater render, submit CPU video | 3321197 |
+| `steiner-qwen2` | fresh Steiner TTS/audit after freeing space | 3321198 |
+
+Kafka joined WAV: 5.53 h; Freshwater: 5.36 h; both audits 0 blocking.
+
+
 Outputs:
 `generated/audiobooks-kafka-full_20261122_v1/`
 `generated/audiobooks-freshwater-full_20261122_v1/`
