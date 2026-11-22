@@ -69,7 +69,7 @@ Outputs:
 |---|---|---|
 | Kafka | `1GtnUjbFYSYIFroAkWKo2l1NocnAbOq7Q` | 3,258,303,292 B |
 | Freshwater | `1JjK3KmwO-sTGkaCleqKdhXeiNvbbOF32` | 3,061,517,331 B |
-| Steiner | pending render | — |
+| Steiner | `1CJ4cQjdj1zDRFNc0g07zerW9rEB0AK-p` | 6,590,621,194 B |
 
 Original PDFs and cleaned `.txt` files were also uploaded into each book's
 Drive folder. Local copies of the PDFs and the 107 MB ThoughtForms
