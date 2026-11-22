@@ -11,5 +11,12 @@ page numbers dropped, ligatures/hyphenation repaired.
 - Clean text: `library/realitySwitch/realitySwitch.txt`, 55,491 words
 - Run: `full_20261122_v1`, `CHUNK_SIZE=850`, `AUDIT_CHUNKS=1`, `FORCE=1`,
   Roihu `gpumedium` 2× GH200, `VIDEO_RENDER_MODE=submit_cpu`
-- Job: 3327129
+- Initial job: 3327129 (failed audit on chunk 274)
+- Resume job: 3329176
+
+Chunk 274 was a figure caption/label soup (`5HT2AR K-channel`, `Depolarisation`,
+`IP3 DAG`, …) that Qwen could not read back consistently. Removed the label
+lines from `chunk_0274_4f92339b.txt`, deleted its WAV and ASR cache, and
+resumed with `FORCE=0` so only that chunk is resynthesized.
+
 - Drive folder: `1wdfpi8RfjDTyzl71iuQyoySYPLJ8lu4w`
