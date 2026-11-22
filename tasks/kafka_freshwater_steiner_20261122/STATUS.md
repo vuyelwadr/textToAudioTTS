@@ -65,6 +65,16 @@ Outputs:
 
 ## Uploads
 
-Use `tasks/hermetica_20261119/upload_to_drive.py --folder-id <id> --remote <path>`.
-The old Talbot/Magonia videos still reflect the pre-clean text; re-render those
-if the header-free text is wanted in the existing videos.
+| book | Drive file id | size |
+|---|---|---|
+| Kafka | `1GtnUjbFYSYIFroAkWKo2l1NocnAbOq7Q` | 3,258,303,292 B |
+| Freshwater | `1JjK3KmwO-sTGkaCleqKdhXeiNvbbOF32` | 3,061,517,331 B |
+| Steiner | pending render | — |
+
+Original PDFs and cleaned `.txt` files were also uploaded into each book's
+Drive folder. Local copies of the PDFs and the 107 MB ThoughtForms
+`thoughtForms_soulArchitect.webm` were then deleted, leaving `library/` at
+about 10 MB (the cleaned texts and small plate images remain).
+
+Upload helper: `tasks/kafka_freshwater_steiner_20261122/upload_local_to_drive.py`.
+
