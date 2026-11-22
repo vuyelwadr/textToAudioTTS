@@ -13,6 +13,7 @@ page numbers dropped, ligatures/hyphenation repaired.
   Roihu `gpumedium` 2× GH200, `VIDEO_RENDER_MODE=submit_cpu`
 - Initial job: 3327129 (failed audit on chunk 274)
 - Resume job: 3329176
+- Video: 3,547,433,955 B, Drive id `1Bz7DIaU_UHko37PRfhK1hj3NFePEH2Hc`
 
 Chunk 274 was a figure caption/label soup (`5HT2AR K-channel`, `Depolarisation`,
 `IP3 DAG`, …) that Qwen could not read back consistently. Removed the label
