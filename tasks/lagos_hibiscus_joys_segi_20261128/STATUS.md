@@ -38,7 +38,8 @@ Note: `Freshwater (Akwaeke Emezi).epub` in Downloads was already rendered & veri
 - `joys-qwen` GPU `3523045` (`COMPLETED 0:0`, `02:22:47`, 709 chunks, 0 blocking after 1/2 heal) -> CPU `3525118` failed (`Broken pipe` / disk quota) -> rerun CPU `3532860` reusing `asr_cache` (`COMPLETED 0:0`, `00:36:56`, `12.82x` realtime)
 - All four runs' `.mp4`, `.wav`, and `chunks/*.wav` scratch files were pruned on `roihu` after verifying Drive uploads (keeping audit/timing/summary JSONs); `/scratch/project_2010549` stands at `27G` free (`224G / 250G`).
 
-## Staged Re-run: `Passport to Magonia` (`cleaned_20261128_v1`)
+## Active Re-run: `Passport to Magonia` (`cleaned_20261128_v1`)
 
-- Nov 14 Drive upload (`17TRP5hZmKzqg2wBLtoKUFqlKFSwLWNAQ` & duplicate `1anVgB4_FrGrEJ13OzK-msxKd8YoSvwvU`, `7,991,508,006 B`) came from pre-fix run where `audit_summary.json` had 2 takes hitting the `163.84s` Qwen decoder ceiling (chunks `969`, `1105`) and pre-scrubbed PDF running heads.
-- Scrubbed `library/passportToMagonia/passportToMagonia.txt` (`130,906` words, `762,626 B`, `sha256=1d833434...`) is synced to `roihu`, and `tasks/lagos_hibiscus_joys_segi_20261128/submit_magonia_cleaned.slurm` is staged on `roihu` (ready to `sbatch` with `27G` free if a cleaned re-render is desired).
+- Nov 14 Drive upload (`17TRP5hZmKzqg2wBLtoKUFqlKFSwLWNAQ` & duplicate `1anVgB4_FrGrEJ13OzK-msxKd8YoSvwvU`, `7,991,508,006 B`) came from pre-fix run where `audit_summary.json` had 2 takes hitting the `163.84s` Qwen decoder ceiling (chunks `969`, `1105`) and broken PDF line/plate OCR.
+- Re-extracted `library/passportToMagonia/passportToMagonia.txt` cleanly with `extract_clean_magonia.py` (hybrid PyMuPDF + macOS Vision OCR: `127,565` words, `1,851` blocks, `9` chapters including Foreword 2014, Preface, Ch. 1–5, Appendix essay, and all 923 row-aligned sighting cases; dropped press-reference dump, plate OCR garbage, bottom footnotes, Notes, and Index; `1,134` chunks, `max=852`; `sha256=171f0947...`).
+- Uploaded cleaned TXT to Drive (`passportToMagonia_cleaned.txt`: `1Ho-TEkqMA32CKwBzKgWhVXXff7OKbODJ`, `738,005 B`) and submitted `submit_magonia_cleaned.slurm` on `roihu` (`3536113`, `gpumedium`, running on `rg1122`, `27G` free on `/scratch`).
