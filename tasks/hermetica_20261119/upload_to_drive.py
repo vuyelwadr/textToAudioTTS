@@ -74,9 +74,18 @@ def main() -> int:
     parser.add_argument("--folder-name", required=False)
     parser.add_argument("--folder-id", default=None, help="Use this existing Drive folder directly")
     parser.add_argument("--remote", action="append", default=[], help="Absolute Roihu file path")
+    parser.add_argument(
+        "--remote-name",
+        action="append",
+        default=[],
+        help="Optional override filename in Drive (paired in order with --remote)",
+    )
     parser.add_argument("--replace", action="store_true", help="Trash an existing same-name file before upload")
     parser.add_argument("--authuser", type=int, default=0)
     args = parser.parse_args()
+
+    if args.remote_name and len(args.remote_name) != len(args.remote):
+        raise SystemExit("--remote-name count must match --remote count")
 
     ensure_remote_uploader()
     drive = DriveClient(authuser=args.authuser)
@@ -87,10 +96,11 @@ def main() -> int:
         if not args.folder_name:
             raise SystemExit("pass --folder-name or --folder-id")
         folder_id = ensure_folder(drive, args.folder_name, args.parent)
-    for remote in args.remote:
+    for idx, remote in enumerate(args.remote):
+        target_name = args.remote_name[idx] if args.remote_name else Path(remote).name
         if args.replace:
-            trash_existing(drive, Path(remote).name, folder_id)
-        upload_remote_file(remote, folder_id, drive)
+            trash_existing(drive, target_name, folder_id)
+        upload_remote_file(remote, folder_id, drive, remote_name=target_name)
     print(f"folder_id={folder_id}")
     return 0
 

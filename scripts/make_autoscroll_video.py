@@ -30,6 +30,41 @@ import numpy as np
 import soundfile as sf
 from PIL import Image, ImageDraw, ImageFont
 
+try:
+    from scripts.build_plates_manifest import (
+        ILLUSTRATION_MARKER_PATTERN,
+        PLATE_IMAGE_EXTENSIONS,
+        build_plates_manifest,
+        collapse_whitespace,
+        expand_fig_keys,
+        extract_fig_keys,
+        is_logo_name,
+        list_plate_images_from_dir,
+        list_plate_images_from_html,
+        match_plates_to_markers as _match_plate_dicts,
+        natural_sort_key,
+        parse_illustration_markers,
+        resolve_markers_path,
+        resolve_plate_images,
+    )
+except ImportError:
+    from build_plates_manifest import (
+        ILLUSTRATION_MARKER_PATTERN,
+        PLATE_IMAGE_EXTENSIONS,
+        build_plates_manifest,
+        collapse_whitespace,
+        expand_fig_keys,
+        extract_fig_keys,
+        is_logo_name,
+        list_plate_images_from_dir,
+        list_plate_images_from_html,
+        match_plates_to_markers as _match_plate_dicts,
+        natural_sort_key,
+        parse_illustration_markers,
+        resolve_markers_path,
+        resolve_plate_images,
+    )
+
 
 @dataclass
 class Block:
@@ -118,8 +153,6 @@ SEGMENT_FILE_PATTERN = re.compile(r"^segment_(\d+)_(\d+)\.wav$")
 CHUNK_TEXT_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.txt$")
 CHUNK_AUDIO_FILE_PATTERN = re.compile(r"^chunk_(\d+)_[0-9a-f]+\.wav$")
 ALIGNMENT_TOKEN_PATTERN = re.compile(r"[0-9A-Za-z]+(?:['’][0-9A-Za-z]+)*")
-ILLUSTRATION_MARKER_PATTERN = re.compile(r"\[Illustration(?::\s*([^\]]*))?\]", re.IGNORECASE | re.DOTALL)
-PLATE_IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif"}
 IMAGE_WORD_COUNT = 16
 IMAGE_PAUSE_SECONDS = IMAGE_WORD_COUNT / 8.0
 _WHISPER_MODEL_CACHE: dict[tuple[str, str], object] = {}
@@ -492,35 +525,48 @@ def fill_missing_word_timings(
     resolved_starts = list(word_starts)
     resolved_ends = list(word_ends)
 
-    def distribute(indexes: list[int], start_time: float, end_time: float) -> None:
+    def distribute(indexes: list[int], start_time: float, end_time: float, *, clamp_end: bool) -> None:
         if not indexes:
             return
-        if end_time <= start_time:
-            average_duration = max(0.06, duration / max(1, len(expected_tokens)))
-            end_time = start_time + average_duration * len(indexes)
+        safe_start = max(0.0, float(start_time))
+        safe_end = float(end_time)
+        if clamp_end:
+            # Never fabricate synthetic duration past a known following word's start
+            # timestamp: overflowing an interior gap pushes downstream lines late.
+            safe_start = min(safe_start, max(0.0, safe_end))
+            safe_end = max(safe_start, safe_end)
+            if safe_end <= safe_start:
+                for index in indexes:
+                    resolved_starts[index] = safe_start
+                    resolved_ends[index] = safe_start
+                return
+        else:
+            safe_start = min(safe_start, max(0.0, float(duration)))
+            safe_end = max(safe_start, safe_end)
+
         weights = [max(1, len(expected_tokens[index])) for index in indexes]
         total_weight = sum(weights)
-        cursor = start_time
-        span = max(0.01 * len(indexes), end_time - start_time)
+        cursor = safe_start
+        span = max(0.01 * len(indexes), safe_end - safe_start) if not clamp_end else (safe_end - safe_start)
         for offset, index in enumerate(indexes):
             if offset == len(indexes) - 1:
                 resolved_starts[index] = cursor
-                resolved_ends[index] = end_time
+                resolved_ends[index] = safe_end
                 continue
             slice_duration = span * (weights[offset] / total_weight) if total_weight else span / len(indexes)
             resolved_starts[index] = cursor
-            resolved_ends[index] = min(end_time, cursor + slice_duration)
+            resolved_ends[index] = min(safe_end, cursor + slice_duration)
             cursor = resolved_ends[index]
 
     first_known = known_indices[0]
-    distribute(list(range(0, first_known)), 0.0, float(resolved_starts[first_known]))
+    distribute(list(range(0, first_known)), 0.0, float(resolved_starts[first_known]), clamp_end=True)
 
     for previous_index, next_index in zip(known_indices, known_indices[1:]):
         gap_indexes = list(range(previous_index + 1, next_index))
-        distribute(gap_indexes, float(resolved_ends[previous_index]), float(resolved_starts[next_index]))
+        distribute(gap_indexes, float(resolved_ends[previous_index]), float(resolved_starts[next_index]), clamp_end=True)
 
     last_known = known_indices[-1]
-    distribute(list(range(last_known + 1, len(expected_tokens))), float(resolved_ends[last_known]), duration)
+    distribute(list(range(last_known + 1, len(expected_tokens))), float(resolved_ends[last_known]), duration, clamp_end=False)
 
     return [float(value or 0.0) for value in resolved_starts], [float(value or 0.0) for value in resolved_ends]
 
@@ -578,10 +624,12 @@ def assign_line_timing_from_audio_asr(
             line.start = previous_end
             line.end = previous_end
         else:
-            line_start = time_offset + word_starts[start_index]
-            line_end = time_offset + word_ends[end_index - 1]
+            clamped_word_start = min(max(0.0, word_starts[start_index]), duration)
+            clamped_word_end = min(max(clamped_word_start, word_ends[end_index - 1]), duration)
+            line_start = time_offset + clamped_word_start
+            line_end = time_offset + clamped_word_end
             line.start = max(previous_end, line_start)
-            line.end = max(line.start + 0.01, line_end)
+            line.end = max(line.start + 0.01, min(time_offset + duration, line_end) if line_end <= time_offset + duration else line_end)
             previous_end = line.end
         resolved_lines.append(line)
 
@@ -741,260 +789,145 @@ def parse_blocks(text: str) -> list[Block]:
     return blocks
 
 
-def natural_sort_key(value: str) -> list[object]:
-    return [int(part) if part.isdigit() else part.lower() for part in re.split(r"(\d+)", value)]
-
-
-def is_logo_name(name: str) -> bool:
-    return "logo" in Path(name).stem.lower()
-
-
 def strip_illustration_markers(text: str) -> str:
     stripped = ILLUSTRATION_MARKER_PATTERN.sub("", text)
     stripped = re.sub(r"\n{3,}", "\n\n", stripped)
     return stripped.strip()
 
 
-def collapse_whitespace(text: str) -> str:
-    return re.sub(r"\s+", " ", text).strip()
-
-
-def parse_illustration_markers(markers_text: str) -> list[dict[str, str]]:
-    markers: list[dict[str, str]] = []
-    for match in ILLUSTRATION_MARKER_PATTERN.finditer(markers_text):
-        caption = collapse_whitespace(match.group(1) or "")
-        before = markers_text[: match.start()]
-        paragraphs = [part.strip() for part in re.split(r"\n\s*\n+", before) if part.strip()]
-        while paragraphs:
-            candidate = ILLUSTRATION_MARKER_PATTERN.sub("", paragraphs[-1]).strip()
-            if candidate:
-                paragraphs[-1] = candidate
-                break
-            paragraphs.pop()
-        snippet = collapse_whitespace(paragraphs[-1]) if paragraphs else ""
-        if len(snippet) > 220:
-            snippet = snippet[-220:]
-        markers.append({"caption": caption, "after_text_snippet": snippet})
-    return markers
-
-
-def _normalize_fig_token(token: str) -> str:
-    token = token.lower().replace(" ", "")
-    token = token.replace("–", "-").replace("—", "-")
-    return token
-
-
-def extract_fig_keys(text: str) -> set[str]:
-    keys: set[str] = set()
-    if not text:
-        return keys
-    lowered = text.lower()
-    if "frontispiece" in lowered or "colorchart" in lowered or "colour chart" in lowered or "meaning of the colour" in lowered:
-        keys.add("frontispiece")
-    for match in re.finditer(
-        r"figs?\.?\s*([0-9]+[a-z]?(?:\s*[-–—]\s*[0-9]+[a-z]?)?)",
-        text,
-        flags=re.IGNORECASE,
-    ):
-        keys.add(_normalize_fig_token(match.group(1)))
-    for match in re.finditer(r"figs?([0-9]+[a-z]?(?:[-–—][0-9]+[a-z]?)?)", text, flags=re.IGNORECASE):
-        keys.add(_normalize_fig_token(match.group(1)))
-    for match in re.finditer(r"plate\s*\.?\s*([a-z0-9]+)", text, flags=re.IGNORECASE):
-        keys.add(f"plate:{match.group(1).lower()}")
-    stem_match = re.fullmatch(r"fig([a-z])", Path(text).stem.lower()) if "/" not in text and " " not in text else None
-    if stem_match:
-        keys.add(f"plate:{stem_match.group(1)}")
-    return keys
-
-
-def expand_fig_keys(keys: set[str]) -> set[str]:
-    expanded = set(keys)
-    for key in list(keys):
-        if key.startswith("plate:") or key == "frontispiece":
-            continue
-        range_match = re.fullmatch(r"([0-9]+)[a-z]?-([0-9]+)[a-z]?", key)
-        if not range_match:
-            continue
-        start = int(range_match.group(1))
-        end = int(range_match.group(2))
-        if end < start or end - start > 20:
-            continue
-        for value in range(start, end + 1):
-            expanded.add(str(value))
-    return expanded
-
-
-def list_plate_images_from_dir(plates_dir: Path) -> list[Path]:
-    plates: list[Path] = []
-    for path in plates_dir.iterdir():
-        if not path.is_file():
-            continue
-        if path.suffix.lower() not in PLATE_IMAGE_EXTENSIONS:
-            continue
-        if is_logo_name(path.name):
-            continue
-        plates.append(path)
-    return sorted(plates, key=lambda path: natural_sort_key(path.name))
-
-
-def list_plate_images_from_html(book_dir: Path, plates_dir: Path) -> list[Path] | None:
-    for candidate_name in ("source.htm", "source.html"):
-        source_path = book_dir / candidate_name
-        if source_path.exists():
-            break
-    else:
-        return None
-
-    html = source_path.read_text(encoding="utf-8", errors="ignore")
-    srcs = re.findall(r"""<img[^>]+src=["']([^"']+)["']""", html, flags=re.IGNORECASE)
-    if not srcs:
-        return None
-
-    by_lower_name = {path.name.lower(): path for path in list_plate_images_from_dir(plates_dir)}
-    # Include logo-skipped files only for lookup of non-logo HTML refs; rebuild full name map.
-    for path in plates_dir.iterdir():
-        if path.is_file() and path.suffix.lower() in PLATE_IMAGE_EXTENSIONS:
-            by_lower_name.setdefault(path.name.lower(), path)
-
-    ordered: list[Path] = []
-    seen: set[Path] = set()
-    for src in srcs:
-        name = Path(src).name
-        if is_logo_name(name):
-            continue
-        path = by_lower_name.get(name.lower())
-        if path is None or path in seen:
-            continue
-        ordered.append(path)
-        seen.add(path)
-    return ordered or None
-
-
-def resolve_plate_images(plates_dir: Path, book_dir: Path | None = None) -> list[Path]:
-    search_dir = book_dir or plates_dir.parent
-    html_plates = list_plate_images_from_html(search_dir, plates_dir)
-    if html_plates:
-        return html_plates
-    return list_plate_images_from_dir(plates_dir)
-
-
-def resolve_markers_path(text_path: Path | None) -> Path | None:
-    if text_path is None:
-        return None
-    sibling = text_path.with_name(f"{text_path.stem}_with_illustration_markers.txt")
-    if sibling.exists():
-        return sibling
-    return None
-
-
 def match_plates_to_markers(plates: list[Path], markers: list[dict[str, str]]) -> list[PlateSpec]:
-    usable_markers = [
-        marker
-        for marker in markers
-        if not is_logo_name(marker.get("caption", "")) and "publisher logo" not in marker.get("caption", "").lower()
-    ]
-    used_marker_indexes: set[int] = set()
-    matched: list[PlateSpec] = []
-
-    for plate in plates:
-        plate_keys = expand_fig_keys(extract_fig_keys(plate.stem) | extract_fig_keys(plate.name))
-        matched_index: int | None = None
-        for index, marker in enumerate(usable_markers):
-            if index in used_marker_indexes:
-                continue
-            marker_keys = expand_fig_keys(extract_fig_keys(marker.get("caption", "")))
-            if plate_keys and marker_keys and plate_keys & marker_keys:
-                matched_index = index
-                break
-        if matched_index is None:
-            for index, marker in enumerate(usable_markers):
-                if index not in used_marker_indexes:
-                    matched_index = index
-                    break
-        if matched_index is None:
-            matched.append(PlateSpec(path=plate, caption="", after_text_snippet=""))
-            continue
-
-        marker = usable_markers[matched_index]
-        used_marker_indexes.add(matched_index)
-        if plate_keys:
-            expanded_plate_keys = expand_fig_keys(plate_keys)
-            for index, other in enumerate(usable_markers):
-                if index in used_marker_indexes:
-                    continue
-                other_keys = expand_fig_keys(extract_fig_keys(other.get("caption", "")))
-                if other_keys and other_keys <= expanded_plate_keys:
-                    used_marker_indexes.add(index)
-        matched.append(
-            PlateSpec(
-                path=plate,
-                caption=marker.get("caption", ""),
-                after_text_snippet=marker.get("after_text_snippet", ""),
-            )
+    matched_dicts = _match_plate_dicts(plates, markers)
+    return [
+        PlateSpec(
+            path=Path(str(item["path"])),
+            caption=str(item.get("caption") or ""),
+            after_text_snippet=str(item.get("after_text_snippet") or ""),
         )
-    return matched
+        for item in matched_dicts
+    ]
 
 
-def locate_snippet_offset(clean_text: str, snippet: str) -> int:
-    normalized = normalize_text(clean_text)
-    needle = collapse_whitespace(snippet)
-    if not needle:
-        return 0
+def _collapse_whitespace_with_offsets(normalized: str) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    end_offsets: list[int] = []
+    in_space = True
+    for index, ch in enumerate(normalized):
+        if ch.isspace():
+            if not in_space and chars:
+                chars.append(" ")
+                end_offsets.append(index + 1)
+            in_space = True
+        else:
+            chars.append(ch)
+            end_offsets.append(index + 1)
+            in_space = False
+    if chars and chars[-1] == " ":
+        chars.pop()
+        end_offsets.pop()
+    return "".join(chars), end_offsets
 
-    direct = normalized.find(needle)
+
+def _strip_emphasis_with_offsets(flat_text: str, end_offsets: list[int]) -> tuple[str, list[int]]:
+    chars: list[str] = []
+    mapped_offsets: list[int] = []
+    for ch, end_pos in zip(flat_text, end_offsets):
+        if ch == "_":
+            continue
+        chars.append(ch)
+        mapped_offsets.append(end_pos)
+    return "".join(chars), mapped_offsets
+
+
+def _search_direct_or_suffix(flat_text: str, needle: str, start_flat: int) -> int | None:
+    direct = flat_text.find(needle, start_flat)
     if direct >= 0:
         return direct + len(needle)
 
-    for length in (180, 140, 100, 70, 40):
+    for length in (200, 150, 100, 70, 40):
         if len(needle) < length:
             continue
         piece = needle[-length:]
-        found = normalized.find(piece)
+        found = flat_text.find(piece, start_flat)
         if found >= 0:
             return found + len(piece)
+    return None
 
+
+def _search_fuzzy_in_window(flat_text: str, needle: str, start_flat: int) -> int | None:
     best_ratio = 0.0
-    best_end = 0
+    best_start = -1
     window = min(len(needle), 160)
     probe = needle[-window:]
+    probe_words = [token for token in re.findall(r"[0-9A-Za-z]{4,}", probe.lower())]
+    min_word_hits = max(1, len(probe_words) // 3) if probe_words else 0
     step = max(1, window // 4)
-    for start in range(0, max(1, len(normalized) - len(probe) + 1), step):
-        candidate = normalized[start : start + len(probe)]
+    limit = max(start_flat + 1, len(flat_text) - len(probe) + 1)
+    for start in range(start_flat, limit, step):
+        candidate = flat_text[start : start + len(probe)]
+        if probe_words:
+            candidate_lower = candidate.lower()
+            if sum(1 for word in probe_words if word in candidate_lower) < min_word_hits:
+                continue
         ratio = SequenceMatcher(None, probe, candidate).ratio()
         if ratio > best_ratio:
             best_ratio = ratio
-            best_end = start + len(candidate)
-    if best_ratio >= 0.72:
-        return best_end
-    return 0
+            best_start = start
+    if best_ratio < 0.72 or best_start < 0:
+        return None
+    if step > 1:
+        refine_lo = max(start_flat, best_start - step)
+        refine_hi = min(limit, best_start + step + 1)
+        for start in range(refine_lo, refine_hi):
+            candidate = flat_text[start : start + len(probe)]
+            ratio = SequenceMatcher(None, probe, candidate).ratio()
+            if ratio >= best_ratio:
+                best_ratio = ratio
+                best_start = start
+    return best_start + len(probe)
 
 
-def build_plates_manifest(
-    plates_dir: Path,
+def locate_snippet_offset(
+    clean_text: str,
+    snippet: str,
     *,
-    markers_text: str | None = None,
-    markers_path: Path | None = None,
-    book_dir: Path | None = None,
-) -> dict[str, object]:
-    if markers_text is None and markers_path is not None:
-        markers_text = markers_path.read_text(encoding="utf-8")
-    if markers_text is None:
-        raise RuntimeError("markers_text or markers_path is required to build a plates manifest")
+    min_offset: int = 0,
+    default_offset: int = 0,
+) -> int:
+    normalized = normalize_text(clean_text)
+    needle = collapse_whitespace(snippet)
+    if not needle:
+        return default_offset
 
-    resolved_book_dir = book_dir or plates_dir.parent
-    plates = resolve_plate_images(plates_dir, resolved_book_dir)
-    markers = parse_illustration_markers(markers_text)
-    specs = match_plates_to_markers(plates, markers)
-    return {
-        "plates": [
-            {
-                "path": str(spec.path.resolve()),
-                "caption": spec.caption,
-                "after_text_snippet": spec.after_text_snippet,
-            }
-            for spec in specs
-        ]
-    }
+    flat_text, end_offsets = _collapse_whitespace_with_offsets(normalized)
+    if not flat_text:
+        return default_offset
+
+    start_flat = bisect_right(end_offsets, max(0, min_offset)) - 1
+    start_flat = max(0, min(start_flat, max(0, len(flat_text) - 1)))
+    unemph_text, unemph_offsets = _strip_emphasis_with_offsets(flat_text, end_offsets)
+    unemph_needle = needle.replace("_", "")
+    unemph_start = bisect_right(unemph_offsets, max(0, min_offset)) - 1
+    unemph_start = max(0, min(unemph_start, max(0, len(unemph_text) - 1))) if unemph_offsets else 0
+
+    for search_from, u_from in ((start_flat, unemph_start), (0, 0)) if start_flat > 0 else ((0, 0),):
+        flat_end = _search_direct_or_suffix(flat_text, needle, search_from)
+        if flat_end is not None and 0 < flat_end <= len(end_offsets):
+            return end_offsets[flat_end - 1]
+        if unemph_text and unemph_needle:
+            flat_end = _search_direct_or_suffix(unemph_text, unemph_needle, u_from)
+            if flat_end is not None and 0 < flat_end <= len(unemph_offsets):
+                return unemph_offsets[flat_end - 1]
+
+    for search_from, u_from in ((start_flat, unemph_start), (0, 0)) if start_flat > 0 else ((0, 0),):
+        flat_end = _search_fuzzy_in_window(flat_text, needle, search_from)
+        if flat_end is not None and 0 < flat_end <= len(end_offsets):
+            return end_offsets[flat_end - 1]
+        if unemph_text and unemph_needle:
+            flat_end = _search_fuzzy_in_window(unemph_text, unemph_needle, u_from)
+            if flat_end is not None and 0 < flat_end <= len(unemph_offsets):
+                return unemph_offsets[flat_end - 1]
+
+    return default_offset
 
 
 def load_plates_manifest(manifest_path: Path) -> list[PlateSpec]:
@@ -1082,10 +1015,17 @@ def inject_image_blocks(blocks: list[Block], plates: list[PlateSpec], clean_text
 
     spans = build_block_spans(blocks)
     insertions: dict[int, list[PlateSpec]] = {}
+    last_offset = 0
     for plate in plates:
         if not plate.path.exists():
             raise RuntimeError(f"Plate image not found: {plate.path}")
-        offset = locate_snippet_offset(clean_text, plate.after_text_snippet)
+        offset = locate_snippet_offset(
+            clean_text,
+            plate.after_text_snippet,
+            min_offset=last_offset,
+            default_offset=last_offset,
+        )
+        last_offset = max(last_offset, offset)
         host_index = blocks[0].index if blocks else 0
         for start, end, block in spans:
             if start <= offset <= end:
@@ -1116,24 +1056,28 @@ def inject_image_blocks(blocks: list[Block], plates: list[PlateSpec], clean_text
 
 
 def probe_audio_duration(audio_path: Path) -> float:
-    ffprobe_path = shutil.which("ffprobe")
-    if ffprobe_path:
-        command = [
-            ffprobe_path,
-            "-v",
-            "error",
-            "-show_entries",
-            "format=duration",
-            "-of",
-            "json",
-            str(audio_path),
-        ]
-        result = subprocess.run(command, check=True, capture_output=True, text=True)
-        payload = json.loads(result.stdout)
-        duration = float(payload["format"]["duration"])
-    else:
+    if audio_path.suffix.lower() in {".wav", ".flac", ".aiff", ".aif"}:
         info = sf.info(str(audio_path))
-        duration = float(info.duration)
+        duration = float(info.frames) / float(info.samplerate) if info.samplerate else float(info.duration)
+    else:
+        ffprobe_path = shutil.which("ffprobe")
+        if ffprobe_path:
+            command = [
+                ffprobe_path,
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "json",
+                str(audio_path),
+            ]
+            result = subprocess.run(command, check=True, capture_output=True, text=True)
+            payload = json.loads(result.stdout)
+            duration = float(payload["format"]["duration"])
+        else:
+            info = sf.info(str(audio_path))
+            duration = float(info.duration)
     if duration <= 0:
         raise RuntimeError(f"Audio duration must be positive, got {duration}")
     return duration
@@ -1543,7 +1487,7 @@ def build_chapter_pause_audio(
     audio_segments: list[np.ndarray] = []
     sample_rate: int | None = None
     template_audio: np.ndarray | None = None
-    assembled_seconds = 0.0
+    assembled_samples = 0
 
     for chunk_timing in chunk_timings:
         chunk_paths = segment_groups.get(chunk_timing.chunk_index)
@@ -1564,10 +1508,12 @@ def build_chapter_pause_audio(
             loaded_segments.append(audio_data)
 
         assert sample_rate is not None and template_audio is not None
+        assembled_seconds = assembled_samples / float(sample_rate)
         gap_duration = chunk_timing.start_time - assembled_seconds
         if gap_duration > 0.0005:
-            audio_segments.append(make_silence(gap_duration, sample_rate, template_audio))
-            assembled_seconds += gap_duration
+            silence = make_silence(gap_duration, sample_rate, template_audio)
+            audio_segments.append(silence)
+            assembled_samples += len(silence)
         elif gap_duration < -0.02:
             raise RuntimeError(
                 f"Chunk timeline overlaps assembled audio by {-gap_duration:.3f}s at chunk {chunk_timing.chunk_index}"
@@ -1575,7 +1521,7 @@ def build_chapter_pause_audio(
 
         for audio_data in loaded_segments:
             audio_segments.append(audio_data)
-            assembled_seconds += len(audio_data) / sample_rate
+            assembled_samples += len(audio_data)
 
     if not audio_segments or sample_rate is None:
         raise RuntimeError("No audio segments were available to assemble a timeline-aligned track")
@@ -1723,45 +1669,55 @@ def assign_line_source_spans(
 
 
 def expand_image_line_timing(line_layouts: list[LineLayout], blocks: list[Block]) -> list[LineLayout]:
-    """Give illustration lines a brief pause so scroll lingers on the plate."""
+    """Allocate available silent pause around illustration lines without overlapping speech."""
     if not line_layouts:
         return line_layouts
 
     block_by_index = {block.index: block for block in blocks}
     pause = max(0.75, float(IMAGE_PAUSE_SECONDS))
 
-    for index, line in enumerate(line_layouts):
-        block = block_by_index.get(line.block_index)
+    index = 0
+    count_lines = len(line_layouts)
+    while index < count_lines:
+        block = block_by_index.get(line_layouts[index].block_index)
         if block is None or block.kind != "image":
+            index += 1
             continue
 
-        previous_line = next(
-            (
-                candidate
-                for candidate in reversed(line_layouts[:index])
-                if block_by_index.get(candidate.block_index) is not None
-                and block_by_index[candidate.block_index].kind != "image"
-            ),
-            None,
-        )
-        next_line = next(
-            (
-                candidate
-                for candidate in line_layouts[index + 1 :]
-                if block_by_index.get(candidate.block_index) is not None
-                and block_by_index[candidate.block_index].kind != "image"
-            ),
-            None,
-        )
-        start = previous_line.end if previous_line is not None else line.start
-        if next_line is not None and next_line.start > start:
-            end = min(next_line.start, start + pause)
+        group_end = index + 1
+        while group_end < count_lines:
+            next_block = block_by_index.get(line_layouts[group_end].block_index)
+            if next_block is None or next_block.kind != "image":
+                break
+            group_end += 1
+
+        previous_spoken = line_layouts[index - 1] if index > 0 else None
+        next_spoken = line_layouts[group_end] if group_end < count_lines else None
+        prev_end = previous_spoken.end if previous_spoken is not None else 0.0
+
+        group_count = group_end - index
+        if next_spoken is not None:
+            available_gap = max(0.0, next_spoken.start - prev_end)
+            dwell = min(available_gap, pause * group_count) if available_gap > 0.02 else 0.0
         else:
-            end = start + pause
-        line.start = start
-        line.end = max(start + 0.01, end)
-        block.start = line.start
-        block.end = line.end
+            # Trailing plate(s) after the final spoken line: only use real slack if any,
+            # preserving any existing span end without inventing time past audio end.
+            existing_end = max((line.end for line in line_layouts[index:group_end]), default=prev_end)
+            available_gap = max(0.0, existing_end - prev_end)
+            dwell = min(available_gap, pause * group_count) if available_gap > 0.02 else 0.0
+
+        slot = dwell / group_count if dwell > 0.0 else 0.0
+        cursor = prev_end
+        for group_pos in range(index, group_end):
+            line = line_layouts[group_pos]
+            img_block = block_by_index[line.block_index]
+            line.start = cursor
+            line.end = cursor + slot
+            cursor = line.end
+            img_block.start = line.start
+            img_block.end = line.end
+
+        index = group_end
 
     return line_layouts
 
@@ -1841,14 +1797,71 @@ def assign_line_timing_from_chunk_asr(
     ordered_lines = assign_line_source_spans(line_layouts, block_spans)
     lines_by_chunk: dict[int, list[LineLayout]] = {chunk_timing.chunk_index: [] for chunk_timing in chunk_timings}
     chunk_end_offsets = [end_offset for _, end_offset in chunk_spans]
+    line_chunk_gap: dict[int, int] = {}
 
+    def _chunk_slot_for_offset(abs_offset: int) -> tuple[int, bool]:
+        slot = bisect_right(chunk_end_offsets, abs_offset)
+        if slot >= len(chunk_timings):
+            slot = len(chunk_timings) - 1
+        in_trimmed_gap = abs_offset < chunk_spans[slot][0] and slot > 0
+        return slot, in_trimmed_gap
+
+    # Split boundary-crossing lines by token position so each chunk ASR aligns only the
+    # words actually spoken in that chunk, while keeping gap-only lines out of ASR matching.
+    slice_index = 0
     for line in ordered_lines:
-        chunk_index = bisect_right(chunk_end_offsets, line.source_start)
-        if chunk_index >= len(chunk_timings):
-            chunk_index = len(chunk_timings) - 1
-        lines_by_chunk[chunk_timings[chunk_index].chunk_index].append(line)
+        if not line.text.strip():
+            continue
+        token_matches = list(ALIGNMENT_TOKEN_PATTERN.finditer(line.text))
+        if not token_matches:
+            slot, in_gap = _chunk_slot_for_offset(line.source_start)
+            if in_gap:
+                line_chunk_gap[line.index] = slot
+            else:
+                lines_by_chunk[chunk_timings[slot].chunk_index].append(line)
+            continue
 
-    resolved_lines: list[LineLayout] = []
+        text_len = max(1, len(line.text))
+        span_len = max(1, line.source_end - line.source_start)
+        per_slot_tokens: list[tuple[int, list[str]]] = []
+        gap_slots: list[int] = []
+        for match in token_matches:
+            approx_offset = line.source_start + int(round((match.start() / text_len) * span_len))
+            slot, in_gap = _chunk_slot_for_offset(approx_offset)
+            if in_gap:
+                gap_slots.append(slot)
+                continue
+            if per_slot_tokens and per_slot_tokens[-1][0] == slot:
+                per_slot_tokens[-1][1].append(match.group(0))
+            else:
+                per_slot_tokens.append((slot, [match.group(0)]))
+
+        if not per_slot_tokens:
+            if gap_slots:
+                line_chunk_gap[line.index] = gap_slots[0]
+            continue
+
+        if len(per_slot_tokens) == 1 and not gap_slots:
+            lines_by_chunk[chunk_timings[per_slot_tokens[0][0]].chunk_index].append(line)
+            continue
+
+        for slot, words in per_slot_tokens:
+            slice_layout = LineLayout(
+                index=line.index,
+                block_index=line.block_index,
+                line_index=slice_index,
+                text=" ".join(words),
+                source_start=line.source_start,
+                source_end=line.source_end,
+                top_y=line.top_y,
+                height=line.height,
+                width=line.width,
+                word_count=len(words),
+            )
+            slice_index += 1
+            lines_by_chunk[chunk_timings[slot].chunk_index].append(slice_layout)
+
+    resolved_bounds: dict[int, list[float]] = {}
     weighted_match_total = 0.0
     expected_word_total = 0
     chunk_tasks: list[dict[str, object]] = []
@@ -1914,9 +1927,38 @@ def assign_line_timing_from_chunk_asr(
         chunk_word_total = int(result["expected_word_total"])
         weighted_match_total += float(result["match_ratio"]) * chunk_word_total
         expected_word_total += chunk_word_total
-        resolved_lines.extend(LineLayout(**line_layout) for line_layout in result["aligned_lines"])
+        for line_layout in result["aligned_lines"]:
+            aligned = LineLayout(**line_layout)
+            bound = resolved_bounds.get(aligned.index)
+            if bound is None:
+                resolved_bounds[aligned.index] = [aligned.start, aligned.end]
+            else:
+                bound[0] = min(bound[0], aligned.start)
+                bound[1] = max(bound[1], aligned.end)
 
-    resolved_lines.sort(key=lambda item: (item.start, item.index))
+    resolved_lines: list[LineLayout] = []
+    previous_end = 0.0
+    max_timeline = chunk_timings[-1].end_time if chunk_timings else 0.0
+    for line in ordered_lines:
+        bound = resolved_bounds.get(line.index)
+        if bound is not None:
+            line.start = max(previous_end, bound[0])
+            line.end = max(line.start + (0.01 if line.text.strip() else 0.0), bound[1])
+        elif line.index in line_chunk_gap:
+            slot = line_chunk_gap[line.index]
+            gap_start = max(previous_end, chunk_timings[slot - 1].end_time)
+            gap_end = max(gap_start, chunk_timings[slot].start_time)
+            line.start = gap_start
+            line.end = gap_end
+        else:
+            line.start = previous_end
+            line.end = previous_end
+        if max_timeline > 0:
+            line.start = min(line.start, max_timeline)
+            line.end = min(max(line.start, line.end), max_timeline)
+        previous_end = line.end
+        resolved_lines.append(line)
+
     overall_match_ratio = weighted_match_total / max(1, expected_word_total)
     return resolved_lines, overall_match_ratio
 
@@ -2326,17 +2368,36 @@ def build_scroll_anchors(
 
 
 def build_line_scroll_anchors(
-    line_layouts: list[LineLayout], viewport_height: int, focus_line_ratio: float, document_height: int
+    line_layouts: list[LineLayout],
+    viewport_height: int,
+    focus_line_ratio: float,
+    document_height: int,
+    *,
+    blocks: list[Block] | None = None,
 ) -> list[tuple[float, float]]:
     max_scroll = max(0.0, float(document_height - viewport_height))
+    block_by_index = {block.index: block for block in blocks} if blocks is not None else {}
     anchors: list[tuple[float, float]] = [(0.0, 0.0)]
+    last_time = 0.0
 
     for line in line_layouts:
-        target = min(max(float(line.top_y - int(viewport_height * focus_line_ratio)), 0.0), max_scroll)
-        anchors.append((line.start, target))
-        anchors.append((line.end, target))
+        block = block_by_index.get(line.block_index)
+        if block is not None and block.kind == "image":
+            if line.end <= line.start:
+                continue
+            centered_margin = max(24, (viewport_height - line.height) // 2)
+            raw_target = float(line.top_y - centered_margin)
+        else:
+            raw_target = float(line.top_y - int(viewport_height * focus_line_ratio))
+        target = min(max(raw_target, 0.0), max_scroll)
+        start_t = max(last_time, float(line.start))
+        end_t = max(start_t, float(line.end))
+        anchors.append((start_t, target))
+        anchors.append((end_t, target))
+        last_time = end_t
 
-    anchors.append((line_layouts[-1].end if line_layouts else 0.0, max_scroll))
+    final_t = max(last_time, float(line_layouts[-1].end) if line_layouts else 0.0)
+    anchors.append((final_t, max_scroll))
 
     collapsed: list[tuple[float, float]] = []
     for time_value, y_value in anchors:
@@ -2553,7 +2614,8 @@ def render_video_with_active_line(
 ) -> None:
     ffmpeg = require_binary("ffmpeg")
     document_array = np.asarray(document_image, dtype=np.uint8)
-    line_starts = [line.start for line in line_layouts]
+    spoken_lines = [line for line in line_layouts if line.text.strip()]
+    line_starts = [line.start for line in spoken_lines]
     line_color = (176, 68, 58, 150)
     line_rgb = np.array(line_color[:3], dtype=np.uint16).reshape(1, 1, 3)
     line_alpha = int(line_color[3])
@@ -2600,10 +2662,10 @@ def render_video_with_active_line(
 
             frame = document_array[scroll_y : scroll_y + height, :, :].copy()
 
-            if line_layouts:
+            if spoken_lines:
                 line_index = bisect_right(line_starts, time_value) - 1
-                if 0 <= line_index < len(line_layouts):
-                    active_line = line_layouts[line_index]
+                if 0 <= line_index < len(spoken_lines):
+                    active_line = spoken_lines[line_index]
                     if active_line.start <= time_value < active_line.end or (
                         frame_index == frame_count - 1 and math.isclose(time_value, active_line.end, abs_tol=1e-6)
                     ):
@@ -2994,7 +3056,9 @@ def main() -> int:
                     active_line_warning = f"ASR active-line timing unavailable; falling back to chunk timing ({exc})"
                     line_layouts = assign_line_timing_from_chunks(line_layouts, block_spans, chunk_spans_for_lines, chunk_timings)
                     active_line_timing_used = "chunk"
-                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+                render_anchors = build_line_scroll_anchors(
+                    line_layouts, args.height, args.focus_line_ratio, document_height, blocks=blocks
+                )
             elif args.active_line_timing == "asr":
                 asr_device = resolve_asr_device(args.active_line_asr_device)
                 line_layouts, active_line_match_ratio = assign_line_timing_from_audio_asr(
@@ -3006,19 +3070,27 @@ def main() -> int:
                     cache_dir=args.active_line_asr_cache_dir,
                 )
                 active_line_timing_used = f"asr:{args.active_line_asr_model}"
-                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+                render_anchors = build_line_scroll_anchors(
+                    line_layouts, args.height, args.focus_line_ratio, document_height, blocks=blocks
+                )
             elif chunk_timings is not None and chunk_spans_for_lines is not None:
                 line_layouts = assign_line_timing_from_chunks(line_layouts, block_spans, chunk_spans_for_lines, chunk_timings)
                 active_line_timing_used = "chunk"
-                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+                render_anchors = build_line_scroll_anchors(
+                    line_layouts, args.height, args.focus_line_ratio, document_height, blocks=blocks
+                )
             else:
                 line_layouts = assign_line_timing(layout_blocks)
                 active_line_timing_used = "weighted_blocks"
-                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+                render_anchors = build_line_scroll_anchors(
+                    line_layouts, args.height, args.focus_line_ratio, document_height, blocks=blocks
+                )
 
             if plate_specs:
                 line_layouts = expand_image_line_timing(line_layouts, blocks)
-                render_anchors = build_line_scroll_anchors(line_layouts, args.height, args.focus_line_ratio, document_height)
+                render_anchors = build_line_scroll_anchors(
+                    line_layouts, args.height, args.focus_line_ratio, document_height, blocks=blocks
+                )
 
             if active_line_warning:
                 print(active_line_warning, file=sys.stderr)
@@ -3052,6 +3124,10 @@ def main() -> int:
                 render_audio_path,
             )
             duration = probe_audio_duration(render_audio_path)
+        elif render_audio_path is not None and render_audio_path.exists():
+            actual_audio_duration = probe_audio_duration(render_audio_path)
+            if 0.002 < abs(actual_audio_duration - duration) < 2.0:
+                duration = actual_audio_duration
 
         if args.show_active_line:
             document_image = build_document_image(

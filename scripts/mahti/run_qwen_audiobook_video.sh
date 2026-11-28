@@ -110,6 +110,8 @@ CHAPTER_END_HOLD="${CHAPTER_END_HOLD:-3.0}"
 CHAPTER_TRANSITION="${CHAPTER_TRANSITION:-0.6}"
 CHAPTER_START_HOLD="${CHAPTER_START_HOLD:-2.0}"
 CHAPTER_AUDIO_OUTPUT="${CHAPTER_AUDIO_OUTPUT:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_chapter_gaps.wav}"
+VIDEO_PLATES_DIR="${VIDEO_PLATES_DIR:-}"
+VIDEO_PLATES_MANIFEST="${VIDEO_PLATES_MANIFEST:-}"
 VIDEO_SUBMIT_CLUSTER="${VIDEO_SUBMIT_CLUSTER:-mahti}"
 VIDEO_SUBMIT_MODE="${VIDEO_SUBMIT_MODE:-full}"
 VIDEO_SUBMIT_RESOURCE_MODE="${VIDEO_SUBMIT_RESOURCE_MODE:-cpu}"
@@ -247,6 +249,12 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
         --chapter-start-hold "$CHAPTER_START_HOLD" \
         --chapter-audio-output "$CHAPTER_AUDIO_OUTPUT"
     )
+    if [[ -n "$VIDEO_PLATES_DIR" ]]; then
+        video_common_args+=(--plates-dir "$VIDEO_PLATES_DIR")
+    fi
+    if [[ -n "$VIDEO_PLATES_MANIFEST" ]]; then
+        video_common_args+=(--plates-manifest "$VIDEO_PLATES_MANIFEST")
+    fi
 
     case "$VIDEO_RENDER_MODE" in
         inline)
