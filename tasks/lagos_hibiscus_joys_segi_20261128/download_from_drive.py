@@ -158,7 +158,7 @@ def download_drive_file(
     *,
     connections: int = 8,
     chunk_bytes: int = 16 * 1024 * 1024,
-    max_retries: int = 10,
+    max_retries: int = 20,
     use_curl: bool = True,
 ) -> Path:
     dc = DriveClient()
@@ -296,14 +296,18 @@ def download_drive_file(
         return sess
 
     def refresh_resolved(failed_epoch: int) -> None:
-        nonlocal action_url, dl_params, token_epoch
+        nonlocal action_url, dl_params, token_epoch, pinned_ip
         with resolve_lock:
             if token_epoch != failed_epoch:
                 return
             dc.refresh_cookies()
             action_url, dl_params, _ = resolve_direct_download(dc.session, file_id)
+            host = urlparse(action_url).hostname or ""
+            if curl_enabled and host:
+                pinned_ip = pick_fastest_edge_ip(host) or pinned_ip
             write_cookie_header_locked()
             token_epoch += 1
+            print(f"[refresh] renewed Drive download token (epoch={token_epoch})", flush=True)
 
     def stream_with_curl(start: int, end: int, cur_action: str, cur_params: dict[str, str]) -> int:
         full_url = f"{cur_action}?{urlencode(cur_params)}"
@@ -422,6 +426,10 @@ def download_drive_file(
                     written = stream_with_requests(start, end, cur_action, cur_params, cur_epoch)
 
                 if written != expected_len:
+                    with lock:
+                        rollback_bytes_locked(written)
+                    if written == 0:
+                        refresh_resolved(cur_epoch)
                     raise IOError(f"short chunk {c_idx}: {written} != {expected_len}")
 
                 with lock:
@@ -429,10 +437,6 @@ def download_drive_file(
                     persist_state_locked()
                 return
             except Exception as exc:
-                # NOTE: stream_with_curl / stream_with_requests already called record_bytes_locked;
-                # only exact delta written before exception wasn't passed out if it raised mid-stream,
-                # wait: fetch partial size cleanly on fallback? Actually roll back from file/counter is unnecessary
-                # for ETA beyond small variance, or we handle rollback only inside stream helpers cleanly.
                 if attempt + 1 >= max_retries:
                     raise RuntimeError(f"chunk {c_idx} ({start}-{end}) failed after {max_retries} attempts: {exc}") from exc
                 wait_s = min(10.0, 0.5 * (1.5 ** attempt))
