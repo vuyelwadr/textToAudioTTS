@@ -12,12 +12,13 @@ import os
 from pathlib import Path
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import requests
 from requests.adapters import HTTPAdapter
@@ -97,6 +98,60 @@ def _verify_md5(path: Path) -> str:
     return h.hexdigest()
 
 
+def pick_fastest_edge_ip(hostname: str) -> str | None:
+    """Probe local DNS + 1.1.1.1 A records on TCP/443 and pick the lowest-RTT edge IP."""
+    candidates: list[str] = []
+    seen: set[str] = set()
+    try:
+        for info in socket.getaddrinfo(hostname, 443, socket.AF_INET, socket.SOCK_STREAM):
+            ip = info[4][0]
+            if ip not in seen:
+                seen.add(ip)
+                candidates.append(ip)
+    except OSError:
+        pass
+    if shutil.which("dig"):
+        try:
+            out = subprocess.check_output(
+                ["dig", "+short", "+time=2", "+tries=1", hostname, "@1.1.1.1"],
+                text=True,
+                stderr=subprocess.DEVNULL,
+                timeout=4,
+            )
+            for line in out.splitlines():
+                ip = line.strip()
+                if re.fullmatch(r"\d+\.\d+\.\d+\.\d+", ip) and ip not in seen:
+                    seen.add(ip)
+                    candidates.append(ip)
+        except Exception:
+            pass
+    if not candidates:
+        return None
+
+    def probe_ip(ip: str) -> tuple[float, str]:
+        rtts: list[float] = []
+        for _ in range(2):
+            t0 = time.monotonic()
+            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            s.settimeout(1.2)
+            try:
+                s.connect((ip, 443))
+                rtts.append(time.monotonic() - t0)
+            except OSError:
+                rtts.append(99.0)
+            finally:
+                s.close()
+        return min(rtts), ip
+
+    with ThreadPoolExecutor(max_workers=min(8, len(candidates))) as ex:
+        results = sorted(ex.map(probe_ip, candidates))
+    best_rtt, best_ip = results[0]
+    if best_rtt >= 10.0:
+        return None
+    print(f"[edge] {hostname} lowest TCP/443 RTT: {best_ip} ({best_rtt*1000:.1f} ms) from {len(candidates)} IPs", flush=True)
+    return best_ip
+
+
 def download_drive_file(
     file_id: str,
     dest_path: Path,
@@ -104,7 +159,7 @@ def download_drive_file(
     connections: int = 8,
     chunk_bytes: int = 16 * 1024 * 1024,
     max_retries: int = 10,
-    prefer_curl_http2: bool = True,
+    use_curl: bool = True,
 ) -> Path:
     dc = DriveClient()
     meta = dc.drive_meta(file_id, fields="id,name,size,md5Checksum,mimeType")
@@ -122,8 +177,10 @@ def download_drive_file(
     state_path = Path(str(dest_path) + ".part.state.json")
 
     action_url, dl_params, supports_range = resolve_direct_download(dc.session, file_id)
-    use_curl = prefer_curl_http2 and shutil.which("curl") is not None
-    print(f"[resolved] url={action_url} params={list(dl_params)} supports_range={supports_range} curl_http2={use_curl}", flush=True)
+    curl_enabled = use_curl and shutil.which("curl") is not None
+    action_host = urlparse(action_url).hostname or ""
+    pinned_ip = pick_fastest_edge_ip(action_host) if (curl_enabled and action_host) else None
+    print(f"[resolved] url={action_url} params={list(dl_params)} supports_range={supports_range} curl_http1_1={curl_enabled} pinned_ip={pinned_ip}", flush=True)
 
     if not supports_range:
         connections = 1
@@ -250,20 +307,23 @@ def download_drive_file(
 
     def stream_with_curl(start: int, end: int, cur_action: str, cur_params: dict[str, str]) -> int:
         full_url = f"{cur_action}?{urlencode(cur_params)}"
+        host = urlparse(cur_action).hostname or ""
         cmd = [
             "curl",
             "-sS",
             "-f",
-            "--http2",
+            "--http1.1",
             "--connect-timeout",
             "15",
             "--speed-limit",
-            "65536",
+            "16384",
             "--speed-time",
-            "12",
+            "20",
             "-K",
             str(cookie_hdr_file),
         ]
+        if pinned_ip and host:
+            cmd.extend(["--resolve", f"{host}:443:{pinned_ip}"])
         if supports_range:
             cmd.extend(["-r", f"{start}-{end}"])
         cmd.append(full_url)
@@ -351,7 +411,7 @@ def download_drive_file(
             cur_params = dict(dl_params)
             written = 0
             try:
-                if use_curl:
+                if curl_enabled:
                     try:
                         written = stream_with_curl(start, end, cur_action, cur_params)
                     except RuntimeError as exc:
@@ -406,14 +466,14 @@ def main() -> None:
     ap.add_argument("--out", required=True)
     ap.add_argument("--connections", type=int, default=8)
     ap.add_argument("--chunk-mb", type=int, default=16)
-    ap.add_argument("--no-curl-http2", action="store_true")
+    ap.add_argument("--no-curl", action="store_true")
     args = ap.parse_args()
     download_drive_file(
         args.file_id,
         Path(args.out),
         connections=args.connections,
         chunk_bytes=args.chunk_mb * 1024 * 1024,
-        prefer_curl_http2=not args.no_curl_http2,
+        use_curl=not args.no_curl,
     )
 
 
