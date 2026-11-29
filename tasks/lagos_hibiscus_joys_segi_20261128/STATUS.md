@@ -38,8 +38,11 @@ Note: `Freshwater (Akwaeke Emezi).epub` in Downloads was already rendered & veri
 - `joys-qwen` GPU `3523045` (`COMPLETED 0:0`, `02:22:47`, 709 chunks, 0 blocking after 1/2 heal) -> CPU `3525118` failed (`Broken pipe` / disk quota) -> rerun CPU `3532860` reusing `asr_cache` (`COMPLETED 0:0`, `00:36:56`, `12.82x` realtime)
 - All four runs' `.mp4`, `.wav`, and `chunks/*.wav` scratch files were pruned on `roihu` after verifying Drive uploads (keeping audit/timing/summary JSONs); `/scratch/project_2010549` stands at `27G` free (`224G / 250G`).
 
-## Active Re-run: `Passport to Magonia` (`cleaned_20261128_v1`)
+## Completed Re-run: `Passport to Magonia` (`cleaned_20261128_v1`)
 
 - Nov 14 Drive upload (`17TRP5hZmKzqg2wBLtoKUFqlKFSwLWNAQ` & duplicate `1anVgB4_FrGrEJ13OzK-msxKd8YoSvwvU`, `7,991,508,006 B`) came from pre-fix run where `audit_summary.json` had 2 takes hitting the `163.84s` Qwen decoder ceiling (chunks `969`, `1105`) and broken PDF line/plate OCR.
 - Re-extracted `library/passportToMagonia/passportToMagonia.txt` cleanly with `extract_clean_magonia.py` (hybrid PyMuPDF + macOS Vision OCR: `127,565` words, `1,851` blocks, `9` chapters including Foreword 2014, Preface, Ch. 1–5, Appendix essay, and all 923 row-aligned sighting cases; dropped press-reference dump, plate OCR garbage, bottom footnotes, Notes, and Index; `1,134` chunks, `max=852`; `sha256=171f0947...`).
-- Uploaded cleaned TXT to Drive (`passportToMagonia_cleaned.txt`: `1Ho-TEkqMA32CKwBzKgWhVXXff7OKbODJ`, `738,005 B`) and submitted `submit_magonia_cleaned.slurm` on `roihu` (`3536113`, `gpumedium`, running on `rg1122`, `27G` free on `/scratch`).
+- Uploaded cleaned TXT to Drive (`passportToMagonia_cleaned.txt`: `1Ho-TEkqMA32CKwBzKgWhVXXff7OKbODJ`, `738,005 B`).
+- Slurm `3536113` (`gpumedium`, `COMPLETED 0:0`, `04:24:17`, 1,136 chunks, `0` blocking after 1/2 heal) -> CPU video `3538730` (`small`, `COMPLETED 0:0`, `01:27:47`, `9.43x` realtime, `49,577.765 s` / `13:46:18` muxed WAV).
+- Uploaded `passportToMagonia_qwen3_faster_clone_active_line_cleaned.mp4` (`1XCbUbrqWa6KKrtrhqEfDMqSKo47z2kz2`, `7,585,285,215 B`) to `1nzHduYcJ60xTE3YUg6X_AYCC6m2T8jMF` (existing Nov 14 MP4s left in place).
+- Pruned `.mp4`, `.wav`, and `chunks/*.wav` from `generated/audiobooks-passport_to_magonia-cleaned_20261128_v1` on `roihu` (`94M` metadata remaining; `/scratch/project_2010549` at `27G` free / `224G` used).
