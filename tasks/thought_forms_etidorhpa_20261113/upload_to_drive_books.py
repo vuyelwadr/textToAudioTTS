@@ -85,7 +85,9 @@ def generate_sapisid_hash(jar: requests.cookies.RequestsCookieJar, origin: str) 
         ("SAPISID1PHASH", "__Secure-1PAPISID"),
         ("SAPISID3PHASH", "__Secure-3PAPISID"),
     ):
-        value = jar.get(cookie_name)
+        value = jar.get(cookie_name, domain=".google.com")
+        if not value:
+            value = next((c.value for c in jar if c.name == cookie_name and c.value), None)
         if not value:
             continue
         digest = _hashlib.sha1(f"{ts} {value} {origin}".encode()).hexdigest()
