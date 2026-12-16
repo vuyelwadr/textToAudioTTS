@@ -1,6 +1,6 @@
 {
   "submitted_at_utc": "2026-12-16T11:13:00Z",
-  "updated_at_utc": "2026-12-16T12:12:00Z",
+  "updated_at_utc": "2026-12-16T14:47:00Z",
   "account": "project_2010549",
   "partition": "gpumedium",
   "jobs": [
@@ -12,7 +12,7 @@
     {"script": "repair_05_divineHorsemen.slurm", "job_id": "4051799", "stem": "divineHorsemen", "nice": 50, "note": "identified scanned African Tribal Origins map OCR artifact on p.81 (chunk 188)"},
     {"script": "repair_05_divineHorsemen.slurm", "job_id": "4054736", "stem": "divineHorsemen", "run_label": "full_20261216_v2", "nice": 0, "note": "strip_ocr_diagram_blocks + seed 756/761 -> 0 blocking -> CPU 4054916"},
     {"script": "repair_09_alchemyOfFinance.slurm", "job_id": "4051800", "stem": "alchemyOfFinance", "nice": 50, "note": "healed #533 & #816 after OCR fixes -> CPU 4052803"},
-    {"script": "submit_talbot_healed.slurm", "job_id": "4051801", "stem": "mysticismAndNewPhysics", "run_label": "healed_20261216_v1", "nice": 50, "note": "scrubbed 66 running heads + rejoined 204 paras, 547 chunks synthesizing"}
+    {"script": "submit_talbot_healed.slurm", "job_id": "4051801", "stem": "mysticismAndNewPhysics", "run_label": "healed_20261216_v1", "nice": 50, "note": "COMPLETED 02:50:28 (0:0); scrubbed 66 running heads + rejoined 204 paras, 547 chunks; healed blocking chunks 24, 58, 206 (206 on attempt 2/4 @ temp=0.72) -> submitted CPU 4060908 (00:28:57) -> Drive verified + _cleaned.mp4 trashed"}
   ],
   "cpu_video_jobs": {
     "shamanism": "4052328",
@@ -27,6 +27,7 @@
     "mamaLola": "4052448",
     "inSorcerysShadow": "4052718",
     "alchemyOfFinance": "4052803",
-    "divineHorsemen": "4054916"
+    "divineHorsemen": "4054916",
+    "mysticismAndNewPhysics": "4060908"
   }
 }

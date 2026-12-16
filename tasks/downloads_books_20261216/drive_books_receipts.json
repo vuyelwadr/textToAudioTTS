@@ -249,6 +249,456 @@
         "timestamp": "2026-12-16T12:05:26.348316+00:00"
       },
       "verified_at": "2026-12-16T12:00:59.289552+00:00"
+    },
+    "alchemyOfFinance:full_20261216_v1": {
+      "stem": "alchemyOfFinance",
+      "slug": "alchemy_of_finance",
+      "title": "The Alchemy of Finance (George Soros)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1H1082uNlquBlpdEQKsuTu8hROctHdBQT",
+      "mp4_mtime": 1797423908.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "59c651a8dd77c2748a133327342177fe",
+          "mimeType": "video/mp4",
+          "size": "6495207603",
+          "id": "184bgAb2TZ_fgX2Prk4RxEBcrFxsO7UN6",
+          "name": "alchemyOfFinance_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:29:37.306Z"
+        },
+        "wav": {
+          "md5Checksum": "6fdab577e3ab2f3926e62778f5031c02",
+          "mimeType": "audio/wav",
+          "size": "1878420704",
+          "id": "1kPR0X5SbGN1eyLGqdOTkkebrZO0xlCAa",
+          "name": "alchemyOfFinance_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:31:04.905Z"
+        },
+        "txt": {
+          "md5Checksum": "a5c11db2a15ac442039d4846ac741d4b",
+          "mimeType": "text/plain",
+          "size": "641602",
+          "id": "1tbnORZjG3xzYCszHPY__Cu8qcy9Rj7IM",
+          "name": "alchemyOfFinance.txt",
+          "modifiedTime": "2026-12-16T12:31:13.331Z"
+        },
+        "source": {
+          "md5Checksum": "bedb1ee1c71faeff88f9cae16ac78d55",
+          "mimeType": "application/pdf",
+          "size": "17203160",
+          "id": "1wGflUhZciwmjiWFJjx1uhtjHXJpHcwzP",
+          "name": "alchemyOfFinance_source.pdf",
+          "modifiedTime": "2026-12-16T12:31:21.860Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-alchemy_of_finance-full_20261216_v1",
+        "timestamp": "2026-12-16T12:31:24.344399+00:00"
+      },
+      "verified_at": "2026-12-16T12:31:24.344535+00:00"
+    },
+    "blindsight:full_20261216_v1": {
+      "stem": "blindsight",
+      "slug": "blindsight",
+      "title": "Blindsight (Peter Watts)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "14_fFGoFgSGEzcWGOPcIbnEF3RuD6Ta9V",
+      "mp4_mtime": 1797423970.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "ceb74d363f6942bb5abeef4371547f1a",
+          "mimeType": "video/mp4",
+          "size": "5250362177",
+          "id": "1Nje9SxVhbfbpTURDKBi8Fw867wXAHTWz",
+          "name": "blindsight_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:35:18.087Z"
+        },
+        "wav": {
+          "md5Checksum": "7faf35e2e9d2910a235b7905019947fc",
+          "mimeType": "audio/wav",
+          "size": "1648546740",
+          "id": "1jG_tljm_iy-SwW05Nw6LViK6vbdHizRv",
+          "name": "blindsight_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:36:20.876Z"
+        },
+        "txt": {
+          "md5Checksum": "fbdd41fd46b06e80f4bc3b104261af9b",
+          "mimeType": "text/plain",
+          "size": "564202",
+          "id": "1f06O1j_tER4BvF8_IJ6sJcQlK22HH1pl",
+          "name": "blindsight.txt",
+          "modifiedTime": "2026-12-16T12:36:27.339Z"
+        },
+        "source": {
+          "md5Checksum": "cdc0da9f5ff813d2cee8fbfe36daf6ec",
+          "mimeType": "application/x-mobipocket-ebook",
+          "size": "463925",
+          "id": "1iuO-8naq65epiwAjCybK87oTog1nFsuS",
+          "name": "blindsight_source.mobi",
+          "modifiedTime": "2026-12-16T12:36:31.963Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-blindsight-full_20261216_v1",
+        "timestamp": "2026-12-16T12:36:34.082912+00:00"
+      },
+      "verified_at": "2026-12-16T12:36:34.083032+00:00"
+    },
+    "serpentAndTheRainbow:full_20261216_v1": {
+      "stem": "serpentAndTheRainbow",
+      "slug": "serpent_and_the_rainbow",
+      "title": "The Serpent and the Rainbow (Wade Davis)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1aNdU_HgPVwUelTSwQ9ee9l5agefVGTlx",
+      "mp4_mtime": 1797424056.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "567ace3241944ebfc09d46e771928e6c",
+          "mimeType": "video/mp4",
+          "size": "11561586692",
+          "id": "1ms1eYf9alqXmcipqkryL-nE9HIJ5JJ81",
+          "name": "serpentAndTheRainbow_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:38:58.506Z"
+        },
+        "wav": {
+          "md5Checksum": "d627ed21d26156ff8e574e823c5d511e",
+          "mimeType": "audio/wav",
+          "size": "1695686600",
+          "id": "1A9HLkZ896pBYjjjM8ahJuK1bwrIdBz40",
+          "name": "serpentAndTheRainbow_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:40:02.961Z"
+        },
+        "txt": {
+          "md5Checksum": "db687e95507d86a16a55eb200b20e0e1",
+          "mimeType": "text/plain",
+          "size": "590297",
+          "id": "1Rw-RCTzGmLxj9jpi5QmZG9ANQW6HcUJ4",
+          "name": "serpentAndTheRainbow.txt",
+          "modifiedTime": "2026-12-16T12:40:12.192Z"
+        },
+        "source": {
+          "md5Checksum": "fcc51dca372453b4890db4299a37bf4b",
+          "mimeType": "application/epub+zip",
+          "size": "2015695",
+          "id": "1frERUMt9EPvNbC4MvL84I098zS-yuu5h",
+          "name": "serpentAndTheRainbow_source.epub",
+          "modifiedTime": "2026-12-16T12:40:18.891Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-serpent_and_the_rainbow-full_20261216_v1",
+        "timestamp": "2026-12-16T12:40:21.805217+00:00"
+      },
+      "verified_at": "2026-12-16T12:40:21.809721+00:00"
+    },
+    "boilingEnergy:full_20261216_v1": {
+      "stem": "boilingEnergy",
+      "slug": "boiling_energy",
+      "title": "Boiling Energy (Richard Katz)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1i9Ae9UxzmxfaONE8U9F2LauqObMiC69u",
+      "mp4_mtime": 1797424069.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "16f2ba834fde19f86420bf096f9fdf12",
+          "mimeType": "video/mp4",
+          "size": "12006330096",
+          "id": "1u_z3CfeGuknA9ffX-_icGPPT0QwxewsK",
+          "name": "boilingEnergy_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:39:09.201Z"
+        },
+        "wav": {
+          "md5Checksum": "296272dd1bd2e688035ef9798932137f",
+          "mimeType": "audio/wav",
+          "size": "1775005656",
+          "id": "13Gte2SEhdOJhSwEXQIJ_DAiOws50oKdZ",
+          "name": "boilingEnergy_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:40:16.545Z"
+        },
+        "txt": {
+          "md5Checksum": "e8d19d84adfd1595e67611e8c462eb10",
+          "mimeType": "text/plain",
+          "size": "605603",
+          "id": "1OHWLWBJxVLxWz6R2sowCdnYhlLgOiw8w",
+          "name": "boilingEnergy.txt",
+          "modifiedTime": "2026-12-16T12:40:28.728Z"
+        },
+        "source": {
+          "md5Checksum": "1016de16e73ebef29afad9b55152a073",
+          "mimeType": "application/pdf",
+          "size": "47295793",
+          "id": "1GK5crLgf4WNrPsYUZirZMtSFV98jjQlL",
+          "name": "boilingEnergy_source.pdf",
+          "modifiedTime": "2026-12-16T12:42:23.729Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-boiling_energy-full_20261216_v1",
+        "timestamp": "2026-12-16T12:42:26.514400+00:00"
+      },
+      "verified_at": "2026-12-16T12:42:26.514492+00:00"
+    },
+    "mamaLola:full_20261216_v1": {
+      "stem": "mamaLola",
+      "slug": "mama_lola",
+      "title": "Mama Lola (Karen McCarthy Brown)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1Fd3-taQ22CDKTquywQKVQViVyGZJFkOu",
+      "mp4_mtime": 1797424696.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "06e6993e6f40b4d3c13142f45716b77f",
+          "mimeType": "video/mp4",
+          "size": "8291437894",
+          "id": "1IZhYUR5FK2I3w237J_1jta83_b6WU4Ld",
+          "name": "mamaLola_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:47:59.297Z"
+        },
+        "wav": {
+          "md5Checksum": "a2271e775ef49c9e467108646a97b10b",
+          "mimeType": "audio/wav",
+          "size": "2454772126",
+          "id": "1b78MUtQ3Oc72MrkZ022U14lYsPANV24l",
+          "name": "mamaLola_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:49:29.347Z"
+        },
+        "txt": {
+          "md5Checksum": "e3529a4a45aec922c38dbb04c6c90dcd",
+          "mimeType": "text/plain",
+          "size": "838297",
+          "id": "1-JlMTRcVwutD4mkFfWKeRM5qQSX4fzSw",
+          "name": "mamaLola.txt",
+          "modifiedTime": "2026-12-16T12:49:36.187Z"
+        },
+        "source": {
+          "md5Checksum": "50b1e0e1589c64dcc6f3d421dfc056fa",
+          "mimeType": "application/pdf",
+          "size": "20047458",
+          "id": "1xY50G8cDUjFjPtN3b4ihfRV6BT2d3oMy",
+          "name": "mamaLola_source.pdf",
+          "modifiedTime": "2026-12-16T12:49:45.788Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-mama_lola-full_20261216_v1",
+        "timestamp": "2026-12-16T12:49:48.981596+00:00"
+      },
+      "verified_at": "2026-12-16T12:49:48.981725+00:00"
+    },
+    "manWhoSolvedTheMarket:full_20261216_v1": {
+      "stem": "manWhoSolvedTheMarket",
+      "slug": "man_who_solved_the_market",
+      "title": "The Man Who Solved the Market (Gregory Zuckerman)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1FYsheWp57WIVfLYfegTRcf8YoEyNWLOE",
+      "mp4_mtime": 1797424699.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "7ec576df674d67d45aadf9a02e44d17a",
+          "mimeType": "video/mp4",
+          "size": "11628635921",
+          "id": "1vCCUKmuAmgfB5-YdpCmyLQheBwiVmpCH",
+          "name": "manWhoSolvedTheMarket_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:50:00.868Z"
+        },
+        "wav": {
+          "md5Checksum": "57b4c65cbcf1a47d5f2420cbfc8c2540",
+          "mimeType": "audio/wav",
+          "size": "1719252670",
+          "id": "16o9_u7sSNNVbQ141LD8FnIHgrDfsvl23",
+          "name": "manWhoSolvedTheMarket_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:51:04.553Z"
+        },
+        "txt": {
+          "md5Checksum": "fb1d66dfc3806763ecf0ec8293f13bfc",
+          "mimeType": "text/plain",
+          "size": "597770",
+          "id": "1xk7PV2S1UXpqHEJf0KREjovxVslmmeJx",
+          "name": "manWhoSolvedTheMarket.txt",
+          "modifiedTime": "2026-12-16T12:51:10.893Z"
+        },
+        "source": {
+          "md5Checksum": "d6f408de8b860a7bb2db6b89f3250cb4",
+          "mimeType": "application/epub+zip",
+          "size": "7678396",
+          "id": "1h9eqv1-Mfhaj8I97Dowvi0RMVTuIP7qa",
+          "name": "manWhoSolvedTheMarket_source.epub",
+          "modifiedTime": "2026-12-16T12:51:16.677Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-man_who_solved_the_market-full_20261216_v1",
+        "timestamp": "2026-12-16T12:51:19.462587+00:00"
+      },
+      "verified_at": "2026-12-16T12:51:19.462734+00:00"
+    },
+    "divineHorsemen:full_20261216_v2": {
+      "stem": "divineHorsemen",
+      "slug": "divine_horsemen",
+      "title": "Divine Horsemen (Maya Deren)",
+      "run_label": "full_20261216_v2",
+      "folder_id": "1Z8peQFIAobt1XFPL9HPEQD7rzvvsE6gA",
+      "mp4_mtime": 1797425574.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "b58c60d994a210c506444e31737e7bb7",
+          "mimeType": "video/mp4",
+          "size": "4823294141",
+          "id": "1yfjfvAOrWpwgGf7hkNJ_m3QZ64xhw1JZ",
+          "name": "divineHorsemen_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T12:56:26.942Z"
+        },
+        "wav": {
+          "md5Checksum": "4c4f443efa1947e8cc2953db976a19b7",
+          "mimeType": "audio/wav",
+          "size": "1411854910",
+          "id": "1hgBEStKFI3QLlHhCIBuodL_d48ohEspu",
+          "name": "divineHorsemen_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T12:57:22.411Z"
+        },
+        "txt": {
+          "md5Checksum": "2a37abcbadafbdadb63866ac2ea94b93",
+          "mimeType": "text/plain",
+          "size": "492896",
+          "id": "1dSOqQegR593fAFGYifqJtY-v0pU48WgX",
+          "name": "divineHorsemen.txt",
+          "modifiedTime": "2026-12-16T12:57:29.130Z"
+        },
+        "source": {
+          "md5Checksum": "a017b243e9751b50b066126f4ef3d87e",
+          "mimeType": "application/pdf",
+          "size": "14475478",
+          "id": "1EDLK17FPxwHnabWJuEwNrEk__2iG2CYd",
+          "name": "divineHorsemen_source.pdf",
+          "modifiedTime": "2026-12-16T12:57:36.330Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-divine_horsemen-full_20261216_v2",
+        "timestamp": "2026-12-16T12:57:38.408234+00:00"
+      },
+      "verified_at": "2026-12-16T12:57:38.408388+00:00"
+    },
+    "inSorcerysShadow:full_20261216_v1": {
+      "stem": "inSorcerysShadow",
+      "slug": "in_sorcerys_shadow",
+      "title": "In Sorcery's Shadow (Paul Stoller & Cheryl Olkes)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1N9PoCa5KqQKNeMwOl1NF1V6orZeioSim",
+      "mp4_mtime": 1797428588.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "c1ba414eb12a3404359aac4e890ab5af",
+          "mimeType": "video/mp4",
+          "size": "4752436902",
+          "id": "1PECnq56UX_34XKwTqZu_sScM4eP8oKeE",
+          "name": "inSorcerysShadow_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T13:46:20.861Z"
+        },
+        "wav": {
+          "md5Checksum": "056005167dcfdc552d0b2926355f6799",
+          "mimeType": "audio/wav",
+          "size": "1406450098",
+          "id": "1JQmqhQzlXznqfF0OFaKnTCGoUTFupria",
+          "name": "inSorcerysShadow_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T13:47:17.113Z"
+        },
+        "txt": {
+          "md5Checksum": "83275b865a0b243b4244e891bedb0620",
+          "mimeType": "text/plain",
+          "size": "482491",
+          "id": "13nivXPOnwTXwh_kjUbqybnIlyRcFJePa",
+          "name": "inSorcerysShadow.txt",
+          "modifiedTime": "2026-12-16T13:47:23.745Z"
+        },
+        "source": {
+          "md5Checksum": "9a6a605807a29a8db545c9e13334a403",
+          "mimeType": "application/pdf",
+          "size": "13245224",
+          "id": "1xnYOYHYQXJflYt1SInqa2IFJSR8K1AcL",
+          "name": "inSorcerysShadow_source.pdf",
+          "modifiedTime": "2026-12-16T13:47:39.316Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-in_sorcerys_shadow-full_20261216_v1",
+        "timestamp": "2026-12-16T13:47:41.872772+00:00"
+      },
+      "verified_at": "2026-12-16T13:47:41.872886+00:00"
+    },
+    "mysticismAndNewPhysics:healed_20261216_v1": {
+      "stem": "mysticismAndNewPhysics",
+      "slug": "mysticism_and_new_physics",
+      "title": "Mysticism and the New Physics (Michael Talbot)",
+      "run_label": "healed_20261216_v1",
+      "folder_id": "12EVQ2v0sJcwU3smjYhDmFCVa25qH4nRN",
+      "mp4_mtime": 1797432152.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "f296592b3caf1a9919286882c2b7da56",
+          "mimeType": "video/mp4",
+          "size": "3433697418",
+          "id": "1aBvBwrAyOXu88UOkOJ2sFsULry2p005a",
+          "name": "mysticismAndNewPhysics_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T14:45:28.235Z"
+        },
+        "wav": {
+          "md5Checksum": "6e0347efde313b9df2e9427538e7e33b",
+          "mimeType": "audio/wav",
+          "size": "1015603338",
+          "id": "15pYzJ-y8yYsr6eXUWDNmVcvJuKyTR4Tc",
+          "name": "mysticismAndNewPhysics_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T14:46:10.622Z"
+        },
+        "txt": {
+          "md5Checksum": "17d65798218fcee7c597ccbc5e551844",
+          "mimeType": "text/plain",
+          "size": "349321",
+          "id": "1sADUIxNELk4txg4xAdFt7OAijQ2RhWpP",
+          "name": "mysticismAndNewPhysics.txt",
+          "modifiedTime": "2026-12-16T14:46:19.811Z"
+        },
+        "source": {
+          "md5Checksum": "72fd00cac197a01d96b6ee69b86711e0",
+          "mimeType": "application/pdf",
+          "size": "4683027",
+          "id": "10La7LtrxqD3Zv_Xi9xrhqKcj-ZEyqF7j",
+          "name": "mysticismAndNewPhysics_source.pdf",
+          "modifiedTime": "2026-12-16T14:46:28.159Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-mysticism_and_new_physics-healed_20261216_v1",
+        "timestamp": "2026-12-16T14:46:33.651161+00:00"
+      },
+      "verified_at": "2026-12-16T14:46:33.651258+00:00"
     }
   }
 }
