@@ -322,37 +322,72 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
 fi
 
 PUBLISH_MANIFEST="$OUTPUT_DIR/publish_manifest.json"
-python - "$PUBLISH_MANIFEST" <<'PY'
+python - \
+    "$PUBLISH_MANIFEST" \
+    "${BOOK_STEM:-}" \
+    "${BOOK_SLUG:-}" \
+    "${BOOK_TITLE:-}" \
+    "${RUN_LABEL:-}" \
+    "${OUTPUT_DIR:-}" \
+    "${WORK_DIR:-}" \
+    "${VIDEO_OUTPUT:-}" \
+    "${CHAPTER_AUDIO_OUTPUT:-}" \
+    "${AUDIO_OUTPUT:-}" \
+    "${TIMING_OUTPUT:-}" \
+    "${INPUT_FILE:-}" \
+    "${SOURCE_BOOK_FILE:-}" \
+    "${MODEL:-qwen3_faster_clone}" \
+    "${VIDEO_SUBMIT_JOB_RECORD:-}" \
+    "${DRIVE_PUBLISH_ROOT:-Books}" <<'PY'
 import json
-import os
 import re
 import sys
 from pathlib import Path
 
-manifest_path = Path(sys.argv[1])
-job_record = Path(os.environ.get("VIDEO_SUBMIT_JOB_RECORD", ""))
+(
+    manifest_s,
+    book_stem,
+    book_slug,
+    book_title,
+    run_label,
+    output_dir,
+    work_dir,
+    video_output,
+    chapter_audio,
+    audio_output,
+    timing_output,
+    input_file,
+    source_file,
+    model,
+    job_record_s,
+    drive_root,
+) = sys.argv[1:17]
+
+manifest_path = Path(manifest_s)
 video_job_id = None
-if job_record.exists():
-    m = re.search(r"Submitted batch job\s+(\d+)", job_record.read_text(encoding="utf-8", errors="ignore"))
-    if m:
-        video_job_id = m.group(1)
+if job_record_s:
+    job_record = Path(job_record_s)
+    if job_record.is_file():
+        m = re.search(r"Submitted batch job\s+(\d+)", job_record.read_text(encoding="utf-8", errors="ignore"))
+        if m:
+            video_job_id = m.group(1)
 
 payload = {
-    "book_stem": os.environ.get("BOOK_STEM", ""),
-    "book_slug": os.environ.get("BOOK_SLUG", ""),
-    "book_title": os.environ.get("BOOK_TITLE", ""),
-    "run_label": os.environ.get("RUN_LABEL", ""),
-    "output_dir": os.environ.get("OUTPUT_DIR", ""),
-    "work_dir": os.environ.get("WORK_DIR", ""),
-    "video_path": os.environ.get("VIDEO_OUTPUT", ""),
-    "audio_path": os.environ.get("CHAPTER_AUDIO_OUTPUT", ""),
-    "fallback_audio_path": os.environ.get("AUDIO_OUTPUT", ""),
-    "timing_path": os.environ.get("TIMING_OUTPUT", ""),
-    "text_file": os.environ.get("INPUT_FILE", ""),
-    "source_file": os.environ.get("SOURCE_BOOK_FILE", ""),
-    "audit_summary_path": str(Path(os.environ.get("WORK_DIR", "")) / os.environ.get("BOOK_STEM", "") / os.environ.get("MODEL", "qwen3_faster_clone") / "chunk_audit" / "audit_summary.json"),
+    "book_stem": book_stem,
+    "book_slug": book_slug,
+    "book_title": book_title,
+    "run_label": run_label,
+    "output_dir": output_dir,
+    "work_dir": work_dir,
+    "video_path": video_output,
+    "audio_path": chapter_audio,
+    "fallback_audio_path": audio_output,
+    "timing_path": timing_output,
+    "text_file": input_file,
+    "source_file": source_file,
+    "audit_summary_path": str(Path(work_dir) / book_stem / model / "chunk_audit" / "audit_summary.json"),
     "video_job_id": video_job_id,
-    "drive_publish_root": os.environ.get("DRIVE_PUBLISH_ROOT", "Books"),
+    "drive_publish_root": drive_root,
 }
 manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
 PY

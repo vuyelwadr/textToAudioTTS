@@ -52,6 +52,20 @@ for entry in "${BOOKS[@]}"; do
   IFS='|' read -r STEM SLUG TITLE VMEM <<<"$entry"
   OUT_DIR="$REPO/generated/audiobooks-${SLUG}-${RUN_LABEL}"
   WORK_DIR="$OUT_DIR/$STEM"
+  AUDIT_JSON="$WORK_DIR/qwen3_faster_clone/chunk_audit/audit_summary.json"
+  if python3 - "$AUDIT_JSON" <<'PY'
+import json, sys
+from pathlib import Path
+p = Path(sys.argv[1])
+if not p.exists():
+    raise SystemExit(1)
+d = json.loads(p.read_text(encoding="utf-8"))
+raise SystemExit(0 if int(d.get("audit_version", 1)) >= 2 and int(d.get("blocking_issue_count", -1)) == 0 else 1)
+PY
+  then
+    echo "[reaudit->already_v2] $STEM: skipping (already audit_version>=2 and blocking=0)."
+    continue
+  fi
   CACHE_DIR="$WORK_DIR/qwen3_faster_clone/chunk_audit/asr_cache"
   PRE_MTIME="$(max_cache_mtime "$CACHE_DIR")"
   echo "=== [reaudit] $STEM ($SLUG) pre_cache_mtime=$PRE_MTIME ==="
