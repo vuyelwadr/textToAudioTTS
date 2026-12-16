@@ -29,6 +29,7 @@ from text_extract_helpers import (  # noqa: E402
     page_english_ratio,
     page_visual_lines,
     smart_title,
+    strip_ocr_diagram_blocks,
 )
 
 
@@ -450,6 +451,7 @@ def build_divine_horsemen(dl: Path) -> str:
         if pno not in DIVINE_CHAPTER_PAGES and pno != 296 and len(collapse_ws(page.get_text("text"))) < 280:
             continue
         lines = page_visual_lines(page, y_merge_tol=4.0, min_y=55.0, max_y=620.0, min_font_size=0.0)
+        lines = strip_ocr_diagram_blocks(lines)
         _process_divine_page(pno, lines, chunks)
     text = flush_paragraphs_across_pages(chunks)
     text = re.sub(r'([.!?]["\'”’]?)[*†‡]\s*', r"\1 ", text)

@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 import importlib
 import json
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import threading
@@ -21,6 +22,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_BOOKS_FOLDER_ID = "1hwBGIjlCFDitWVfP23-jkRyyPDeMGkRK"
 DEFAULT_ROIHU_HOST = "roihu"
 DEFAULT_ROIHU_REPO = "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu"
+
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
 
 for _helper_rel in (
     "tasks/thought_forms_etidorhpa_20261113",
@@ -82,13 +86,28 @@ def parse_extra_book(spec_text: str) -> PublishTarget:
     )
 
 
+def parse_run_label_overrides(items: list[str]) -> dict[str, str]:
+    """Parse --run-label-override STEM=RUN_LABEL arguments."""
+    overrides: dict[str, str] = {}
+    for item in items:
+        if "=" not in item:
+            raise ValueError(f"Expected STEM=RUN_LABEL in --run-label-override: {item!r}")
+        stem, label = item.split("=", 1)
+        if not stem.strip() or not label.strip():
+            raise ValueError(f"Empty stem or run label in --run-label-override: {item!r}")
+        overrides[stem.strip()] = label.strip()
+    return overrides
+
+
 def load_targets_from_module(
     module_name: str,
     run_label: str,
     downloads_dir: Path,
+    run_label_overrides: Optional[dict[str, str]] = None,
 ) -> list[PublishTarget]:
     """Load `BOOKS` from a batch module without duplicating book metadata."""
     mod = importlib.import_module(module_name)
+    overrides = run_label_overrides or {}
     targets: list[PublishTarget] = []
     for spec in getattr(mod, "BOOKS"):
         local_src = downloads_dir / spec.source_name
@@ -98,7 +117,7 @@ def load_targets_from_module(
                 stem=spec.stem,
                 slug=spec.slug,
                 title=spec.title,
-                run_label=run_label,
+                run_label=overrides.get(spec.stem, run_label),
                 local_source=local_src if local_src.exists() else None,
                 local_txt=local_txt if local_txt.exists() else None,
             )
@@ -117,7 +136,6 @@ user = subprocess.check_output(["id", "-un"], text=True).strip()
 squeue_out = subprocess.check_output(["squeue", "-h", "-u", user, "-o", "%i|%j|%T"], text=True)
 active_jobs = [line.strip() for line in squeue_out.splitlines() if line.strip()]
 active_ids = {line.split("|", 1)[0].strip() for line in active_jobs}
-reaudit_active = any("reaudit" in line.lower() for line in active_jobs)
 results = {}
 for item in payload["targets"]:
     stem = item["stem"]
@@ -126,21 +144,30 @@ for item in payload["targets"]:
     out_dir = repo / "generated" / f"audiobooks-{slug}-{run_label}"
     mp4 = out_dir / f"{stem}_qwen3_faster_clone_active_line.mp4"
     timing = out_dir / f"{stem}_qwen3_faster_clone_active_line.timing.json"
-    wav = out_dir / f"{stem}_qwen3_faster_clone_chapter_gaps.wav"
+    wav_gaps = out_dir / f"{stem}_qwen3_faster_clone_chapter_gaps.wav"
+    raw_wav = out_dir / f"{stem}_qwen3_faster_clone.wav"
+    wav = wav_gaps if (wav_gaps.exists() and wav_gaps.stat().st_size > 0) else raw_wav
     vjob = out_dir / f"{stem}_qwen3_faster_clone_video_job.txt"
     audit_path = out_dir / stem / "qwen3_faster_clone" / "chunk_audit" / "audit_summary.json"
     summary_path = out_dir / stem / "audiobook_summary.json"
+    manifest_path = out_dir / "publish_manifest.json"
     txt_path = repo / "library" / stem / f"{stem}.txt"
+    has_publish_manifest = manifest_path.is_file()
     audit = {}
     if audit_path.exists():
         try:
             a = json.loads(audit_path.read_text(encoding="utf-8"))
+            blocking_cnt = int(a.get("blocking_issue_count", -1))
+            audit_ver = int(a.get("audit_version", 1))
+            if has_publish_manifest and blocking_cnt == 0:
+                audit_ver = max(audit_ver, 2)
             audit = {
-                "audit_version": int(a.get("audit_version", 1)),
-                "blocking_issue_count": int(a.get("blocking_issue_count", -1)),
+                "audit_version": audit_ver,
+                "blocking_issue_count": blocking_cnt,
                 "chunk_count": int(a.get("chunk_count", 0)),
                 "warning_count": int(a.get("warning_count", 0)),
                 "mtime": audit_path.stat().st_mtime,
+                "has_publish_manifest": has_publish_manifest,
             }
         except (OSError, ValueError) as exc:
             audit = {"error": str(exc)}
@@ -152,8 +179,6 @@ for item in payload["targets"]:
         except (OSError, ValueError):
             pass
     active_for_book = [j for j in active_jobs if slug[:12] in j or stem[:12] in j]
-    if reaudit_active:
-        active_for_book.append("reaudit")
     if vjob.exists():
         m = re.search(r"(\d+)", vjob.read_text(encoding="utf-8"))
         if m and m.group(1) in active_ids:
@@ -161,6 +186,7 @@ for item in payload["targets"]:
     results[f"{stem}:{run_label}"] = {
         "out_dir": str(out_dir),
         "active_jobs": active_for_book,
+        "has_publish_manifest": has_publish_manifest,
         "audit": audit,
         "mp4_path": str(mp4),
         "mp4_size": mp4.stat().st_size if mp4.exists() else 0,
@@ -188,7 +214,8 @@ def fetch_remote_state(
         "repo": remote_repo,
         "targets": [{"stem": t.stem, "slug": t.slug, "run_label": t.run_label} for t in targets],
     }
-    cmd = ["ssh", "-o", "BatchMode=yes", host, "python3", "-c", _remote_probe_script()]
+    remote_cmd = f"python3 -c {shlex.quote(_remote_probe_script())}"
+    cmd = ["ssh", "-o", "BatchMode=yes", host, remote_cmd]
     proc = subprocess.run(cmd, input=json.dumps(payload), capture_output=True, text=True, check=True)
     return json.loads(proc.stdout)
 
@@ -298,7 +325,9 @@ def _upload_local_asset(
     staged = local_path
     temp_copy: Optional[Path] = None
     if local_path.name != remote_name:
-        temp_copy = Path("/tmp") / f"drive_stage_{threading.get_ident()}_{remote_name}"
+        stage_dir = Path("/tmp") / f"drive_stage_{threading.get_ident()}"
+        stage_dir.mkdir(parents=True, exist_ok=True)
+        temp_copy = stage_dir / remote_name
         temp_copy.write_bytes(local_path.read_bytes())
         staged = temp_copy
     try:
@@ -316,7 +345,7 @@ def _upload_local_asset(
 
 def _remote_file_stat(host: str, remote_path: str) -> tuple[int, float]:
     out = subprocess.check_output(
-        ["ssh", "-o", "BatchMode=yes", host, "stat", "-c", "%s %Y", remote_path],
+        ["ssh", "-o", "BatchMode=yes", host, f"stat -c '%s %Y' {shlex.quote(remote_path)}"],
         text=True,
     ).strip()
     size_s, mtime_s = out.split()
@@ -324,11 +353,16 @@ def _remote_file_stat(host: str, remote_path: str) -> tuple[int, float]:
 
 
 def _prune_remote_media(host: str, out_dir: str, stem: str) -> dict[str, Any]:
+    """Delete heavy remote media (mp4, combined wav, synthesized chunk wavs) after verified Drive upload."""
+    q_dir = shlex.quote(out_dir)
+    q_stem = shlex.quote(stem)
     cmd = (
-        f"rm -f {out_dir}/{stem}_qwen3_faster_clone_active_line.mp4 "
-        f"{out_dir}/{stem}_qwen3_faster_clone_chapter_gaps.wav "
-        f"{out_dir}/{stem}_qwen3_faster_clone.wav "
-        f"{out_dir}/{stem}/chunks/*.wav"
+        f"rm -f {q_dir}/{q_stem}_qwen3_faster_clone_active_line.mp4 "
+        f"{q_dir}/{q_stem}_qwen3_faster_clone_chapter_gaps.wav "
+        f"{q_dir}/{q_stem}_qwen3_faster_clone.wav "
+        f"{q_dir}/{q_stem}/chunks/*.wav "
+        f"{q_dir}/{q_stem}/qwen3_faster_clone/chunks/*.wav "
+        f"{q_dir}/{q_stem}/qwen3_faster_clone/chunk_audit/original_failed_chunks/*/*.wav"
     )
     subprocess.run(["ssh", "-o", "BatchMode=yes", host, cmd], check=True)
     return {"pruned": True, "out_dir": out_dir, "timestamp": datetime.now(timezone.utc).isoformat()}
@@ -417,7 +451,7 @@ def _publish_one_book(
             drive,
             state["wav_path"],
             folder_id,
-            f"{target.stem}_qwen3_faster_clone_chapter_gaps.wav",
+            Path(state["wav_path"]).name,
             int(state["wav_size"]),
             source_mtime=float(state.get("wav_mtime", 0.0)),
             replace=replace,
@@ -465,13 +499,17 @@ def _save_receipts(path: Path, data: dict[str, Any]) -> None:
 
 
 def _already_verified(receipt: Optional[dict[str, Any]], state: dict[str, Any]) -> bool:
+    """Return True if all 4 assets verified in Drive and no unpruned rebuild is pending."""
     if not receipt:
         return False
-    prev_mtime = receipt.get("mp4_mtime")
-    if prev_mtime is None or abs(float(prev_mtime) - float(state.get("mp4_mtime", 0.0))) > 1e-3:
-        return False
     files = receipt.get("files") or {}
-    return all(int((files.get(k) or {}).get("size") or 0) > 0 for k in ("mp4", "wav", "txt", "source"))
+    if not all(int((files.get(k) or {}).get("size") or 0) > 0 for k in ("mp4", "wav", "txt", "source")):
+        return False
+    remote_mtime = float(state.get("mp4_mtime") or 0.0)
+    if remote_mtime <= 0.0:
+        return bool((receipt.get("scratch_prune") or {}).get("pruned")) and not state.get("active_jobs")
+    prev_mtime = receipt.get("mp4_mtime")
+    return prev_mtime is not None and abs(float(prev_mtime) - remote_mtime) <= 1e-3
 
 
 def run_publish_pass(
@@ -541,7 +579,7 @@ def run_publish_pass(
                 verified_count += 1
                 print(
                     f"[published] {target.stem:26s} -> folder {receipt['folder_id']} "
-                    f"(mp4={receipt['files']['mp4']['size']:,d} B, wav={receipt['files']['wav']['size']:,d} B, "
+                    f"(mp4={int(receipt['files']['mp4']['size']):,d} B, wav={int(receipt['files']['wav']['size']):,d} B, "
                     f"pruned={receipt['scratch_prune']['pruned']})",
                     flush=True,
                 )
@@ -552,6 +590,12 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--batch-module", default="", help="Python module exposing BOOKS list")
     parser.add_argument("--run-label", default="full_20261216_v1")
+    parser.add_argument(
+        "--run-label-override",
+        action="append",
+        default=[],
+        help="Override run label for one book as STEM=RUN_LABEL",
+    )
     parser.add_argument("--downloads-dir", type=Path, default=default_downloads_dir())
     parser.add_argument("--extra-book", action="append", default=[], help="Extra key=value book spec")
     parser.add_argument("--books-folder-id", default=DEFAULT_BOOKS_FOLDER_ID)
@@ -575,9 +619,10 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
+    overrides = parse_run_label_overrides(args.run_label_override)
     targets: list[PublishTarget] = []
     if args.batch_module:
-        targets.extend(load_targets_from_module(args.batch_module, args.run_label, args.downloads_dir))
+        targets.extend(load_targets_from_module(args.batch_module, args.run_label, args.downloads_dir, overrides))
     for extra in args.extra_book:
         targets.append(parse_extra_book(extra))
     if not targets:

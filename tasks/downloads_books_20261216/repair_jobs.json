@@ -1,13 +1,32 @@
 {
   "submitted_at_utc": "2026-12-16T11:13:00Z",
+  "updated_at_utc": "2026-12-16T12:12:00Z",
   "account": "project_2010549",
   "partition": "gpumedium",
   "jobs": [
-    {"script": "repair_01_inSorcerysShadow.slurm", "job_id": "4051796", "stem": "inSorcerysShadow", "nice": 0},
-    {"script": "reaudit_9_completed.slurm", "job_id": "4051797", "stem": "reaudit_9_completed", "nice": 0},
-    {"script": "repair_04_mamaLola.slurm", "job_id": "4051798", "stem": "mamaLola", "nice": 50},
-    {"script": "repair_05_divineHorsemen.slurm", "job_id": "4051799", "stem": "divineHorsemen", "nice": 50},
-    {"script": "repair_09_alchemyOfFinance.slurm", "job_id": "4051800", "stem": "alchemyOfFinance", "nice": 50},
-    {"script": "submit_talbot_healed.slurm", "job_id": "4051801", "stem": "mysticismAndNewPhysics", "nice": 50}
-  ]
+    {"script": "repair_01_inSorcerysShadow.slurm", "job_id": "4051796", "stem": "inSorcerysShadow", "nice": 0, "note": "healed 6 chunks, recovered 154 ASR gaps, passed via 4052710 -> CPU 4052718"},
+    {"script": "reaudit_9_completed.slurm", "job_id": "4051797", "stem": "reaudit_9_completed", "nice": 0, "note": "healed hungerHamsun chunk 75 -> submitted CPU video 4051885"},
+    {"script": "reaudit_9_completed.slurm", "job_id": "4052023", "stem": "reaudit_9_completed", "nice": 0, "note": "audited 8 books (healed blindsight chunk 261 + ASR gaps) -> submitted CPU jobs 4052121..4052400"},
+    {"script": "reaudit_9_completed.slurm", "job_id": "4052710", "stem": "reaudit_9_completed", "nice": 0, "note": "final v2 audit verification across 11/13 books"},
+    {"script": "repair_04_mamaLola.slurm", "job_id": "4051798", "stem": "mamaLola", "nice": 50, "note": "healed #210 & #781 on attempt 2/4 -> CPU 4052448"},
+    {"script": "repair_05_divineHorsemen.slurm", "job_id": "4051799", "stem": "divineHorsemen", "nice": 50, "note": "identified scanned African Tribal Origins map OCR artifact on p.81 (chunk 188)"},
+    {"script": "repair_05_divineHorsemen.slurm", "job_id": "4054736", "stem": "divineHorsemen", "run_label": "full_20261216_v2", "nice": 0, "note": "strip_ocr_diagram_blocks + seed 756/761 -> 0 blocking -> CPU 4054916"},
+    {"script": "repair_09_alchemyOfFinance.slurm", "job_id": "4051800", "stem": "alchemyOfFinance", "nice": 50, "note": "healed #533 & #816 after OCR fixes -> CPU 4052803"},
+    {"script": "submit_talbot_healed.slurm", "job_id": "4051801", "stem": "mysticismAndNewPhysics", "run_label": "healed_20261216_v1", "nice": 50, "note": "scrubbed 66 running heads + rejoined 204 paras, 547 chunks synthesizing"}
+  ],
+  "cpu_video_jobs": {
+    "shamanism": "4052328",
+    "espPsychokinesis": "4052378",
+    "dreamsAndAstralTravel": "4052400",
+    "hungerHamsun": "4051885",
+    "weZamyatin": "4052121",
+    "boilingEnergy": "4052165",
+    "serpentAndTheRainbow": "4052188",
+    "manWhoSolvedTheMarket": "4052204",
+    "blindsight": "4052319",
+    "mamaLola": "4052448",
+    "inSorcerysShadow": "4052718",
+    "alchemyOfFinance": "4052803",
+    "divineHorsemen": "4054916"
+  }
 }

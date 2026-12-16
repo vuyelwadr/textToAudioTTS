@@ -185,6 +185,39 @@ def page_visual_lines(
     return merged
 
 
+def strip_ocr_diagram_blocks(
+    lines: list[dict],
+    *,
+    min_y: float = 78.0,
+    max_avg_sz: float = 9.2,
+    min_x0: float = 75.0,
+    min_lines: int = 4,
+    max_english_ratio: float = 0.70,
+) -> list[dict]:
+    """Drop contiguous small-font indented runs whose English token ratio indicates an OCR diagram/map."""
+    kept: list[dict] = []
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        is_candidate = ln["y0"] >= min_y and ln.get("avg_sz", ln["sz"]) < max_avg_sz and ln["x0"] >= min_x0
+        if not is_candidate:
+            kept.append(ln)
+            i += 1
+            continue
+        j = i
+        while j < len(lines):
+            nxt = lines[j]
+            if nxt.get("avg_sz", nxt["sz"]) >= max_avg_sz or nxt["x0"] < min_x0:
+                break
+            j += 1
+        run = lines[i:j]
+        _toks, ratio = page_english_ratio(" ".join(item["text"] for item in run))
+        if not (len(run) >= min_lines and ratio < max_english_ratio):
+            kept.extend(run)
+        i = j
+    return kept
+
+
 def ncx_entries(z: zipfile.ZipFile, ncx_name: str) -> list[tuple[int, str, str]]:
     base = posixpath.dirname(ncx_name)
     root = ET.fromstring(z.read(ncx_name))

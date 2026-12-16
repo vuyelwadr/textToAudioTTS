@@ -1,0 +1,254 @@
+{
+  "books": {
+    "shamanism:full_20261216_v1": {
+      "stem": "shamanism",
+      "slug": "shamanism",
+      "title": "Shamanism (Place & Guiley)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1HKkQTak1QgYgh_2kMiP5isixUEAVmy3c",
+      "mp4_mtime": 1797420923.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "27bd8af2ad3a66fc73b1d43119745e1d",
+          "mimeType": "video/mp4",
+          "size": "2614728816",
+          "id": "1DN2q1kKXzf4FvbNyNguXnOt52JA2qFF9",
+          "name": "shamanism_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T11:38:05.854Z"
+        },
+        "wav": {
+          "md5Checksum": "4d9bc845271de2e387719865ff2d7f82",
+          "mimeType": "audio/wav",
+          "size": "384723932",
+          "id": "10dJAclxesV3wTegv1snxdwaHpA3PXHNi",
+          "name": "shamanism_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T11:38:34.275Z"
+        },
+        "txt": {
+          "md5Checksum": "6538ea9ad66b031e23b9232add9e625a",
+          "mimeType": "text/plain",
+          "size": "133460",
+          "id": "1r0WL1-256MZdMNHEwr5tkLIFA7RBLdSe",
+          "name": "shamanism.txt",
+          "modifiedTime": "2026-12-16T11:38:47.191Z"
+        },
+        "source": {
+          "md5Checksum": "08efae6c15cb69a8e13ef3ddfe7fb739",
+          "mimeType": "application/pdf",
+          "size": "2827241",
+          "id": "1UWilwdMdBJ8xC60SXkjQEElM0VfoKeZa",
+          "name": "shamanism_source.pdf",
+          "modifiedTime": "2026-12-16T11:40:54.181Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-shamanism-full_20261216_v1",
+        "timestamp": "2026-12-16T12:05:19.342443+00:00"
+      },
+      "verified_at": "2026-12-16T11:39:12.141371+00:00"
+    },
+    "espPsychokinesis:full_20261216_v1": {
+      "stem": "espPsychokinesis",
+      "slug": "esp_psychokinesis",
+      "title": "ESP, Psychokinesis, and Psychics (Austin & Guiley)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1l1lYJePTfnu8wDk1KMbC0eVcAikquRPE",
+      "mp4_mtime": 1797421028.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "973897f2cfda14e064daa1f7f3747c42",
+          "mimeType": "video/mp4",
+          "size": "2935822446",
+          "id": "1DUH9GiXXta-q4zbIxxXZtc6NRRb7n6gK",
+          "name": "espPsychokinesis_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T11:44:16.722Z"
+        },
+        "wav": {
+          "md5Checksum": "a64791fe5a05a4ba8875000178c8f1ef",
+          "mimeType": "audio/wav",
+          "size": "437197524",
+          "id": "1h40SPB9UZA-zAFMoeIKKImQh51py9xXl",
+          "name": "espPsychokinesis_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T11:44:45.406Z"
+        },
+        "txt": {
+          "md5Checksum": "66eed559f748468f3cd66f40e4ecddb8",
+          "mimeType": "text/plain",
+          "size": "144736",
+          "id": "15VJCqm7HU_jTOpgn0yuygHAhN4NA57X2",
+          "name": "espPsychokinesis.txt",
+          "modifiedTime": "2026-12-16T11:45:00.993Z"
+        },
+        "source": {
+          "md5Checksum": "821e15dec50e46da8054ecf199b7df56",
+          "mimeType": "application/pdf",
+          "size": "2341610",
+          "id": "1KlezOCTSCJI2yxB_7XJIr5gC30F-ELT1",
+          "name": "espPsychokinesis_source.pdf",
+          "modifiedTime": "2026-12-16T11:45:16.681Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-esp_psychokinesis-full_20261216_v1",
+        "timestamp": "2026-12-16T12:05:20.966657+00:00"
+      },
+      "verified_at": "2026-12-16T11:45:21.046128+00:00"
+    },
+    "dreamsAndAstralTravel:full_20261216_v1": {
+      "stem": "dreamsAndAstralTravel",
+      "slug": "dreams_and_astral_travel",
+      "title": "Dreams and Astral Travel (Rosemary Ellen Guiley)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1A_1oI2bXUUpq0sAB0Tx5eh7E1j42WhtJ",
+      "mp4_mtime": 1797421338.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "7e4b650b35910a1260f28c7a156cdf66",
+          "mimeType": "video/mp4",
+          "size": "3040576929",
+          "id": "1xus1sgkzaTmitdj2A_3sQF2wVTKdstlZ",
+          "name": "dreamsAndAstralTravel_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T11:48:15.484Z"
+        },
+        "wav": {
+          "md5Checksum": "2cf301a473eeff3bb6b18a104c26057c",
+          "mimeType": "audio/wav",
+          "size": "444462816",
+          "id": "1QAD7lX3_Ldp9gQ-vo4kJWfdVvpVO_sDW",
+          "name": "dreamsAndAstralTravel_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T11:48:43.472Z"
+        },
+        "txt": {
+          "md5Checksum": "d3bef179c2fd4946775eb7e135e2a706",
+          "mimeType": "text/plain",
+          "size": "151213",
+          "id": "1nAIiL4s_-e3KAk4NwNdJcszSPE05HSeu",
+          "name": "dreamsAndAstralTravel.txt",
+          "modifiedTime": "2026-12-16T11:49:00.388Z"
+        },
+        "source": {
+          "md5Checksum": "4fd2692a1587278d95c79b3b1b94da92",
+          "mimeType": "application/pdf",
+          "size": "3751791",
+          "id": "1ZGvYIMvjjDjRuYdxYDp019eAPqGXsm3e",
+          "name": "dreamsAndAstralTravel_source.pdf",
+          "modifiedTime": "2026-12-16T11:49:24.293Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-dreams_and_astral_travel-full_20261216_v1",
+        "timestamp": "2026-12-16T12:05:22.616153+00:00"
+      },
+      "verified_at": "2026-12-16T11:49:28.901752+00:00"
+    },
+    "hungerHamsun:full_20261216_v1": {
+      "stem": "hungerHamsun",
+      "slug": "hunger_hamsun",
+      "title": "Hunger (Knut Hamsun)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1noJgwbH0OEAEo8Xpu6sGLOankLe_hurU",
+      "mp4_mtime": 1797421837.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "8574e0dd0824be19dad6927dadde4fc8",
+          "mimeType": "video/mp4",
+          "size": "3420023402",
+          "id": "1gtWVDOJMRaSc9t7Fg6Bs4mzHllhQDiLV",
+          "name": "hungerHamsun_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T11:53:20.311Z"
+        },
+        "wav": {
+          "md5Checksum": "3a1ef0a649b83bf10def26b5864a27a9",
+          "mimeType": "audio/wav",
+          "size": "1036752152",
+          "id": "1cNffJwm6j7TE8JqRr-kl4vEx-6Y2NxBZ",
+          "name": "hungerHamsun_qwen3_faster_clone_chapter_gaps.wav",
+          "modifiedTime": "2026-12-16T11:54:08.806Z"
+        },
+        "txt": {
+          "md5Checksum": "b2240ce50f2b4ed8c54f81206936ca3b",
+          "mimeType": "text/plain",
+          "size": "354232",
+          "id": "1yHH26iydnOuj-bANAZdEfH9mFUebcGV0",
+          "name": "hungerHamsun.txt",
+          "modifiedTime": "2026-12-16T11:54:25.055Z"
+        },
+        "source": {
+          "md5Checksum": "2c1dade60a24fad77aab1a7674f85f78",
+          "mimeType": "application/epub+zip",
+          "size": "214048",
+          "id": "1TQvzEaGtqLM0beMgiKCqt_0USK39Bl9b",
+          "name": "hungerHamsun_source.epub",
+          "modifiedTime": "2026-12-16T11:54:32.620Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-hunger_hamsun-full_20261216_v1",
+        "timestamp": "2026-12-16T12:05:24.286233+00:00"
+      },
+      "verified_at": "2026-12-16T11:54:38.945156+00:00"
+    },
+    "weZamyatin:full_20261216_v1": {
+      "stem": "weZamyatin",
+      "slug": "we_zamyatin",
+      "title": "We (Yevgeny Zamyatin)",
+      "run_label": "full_20261216_v1",
+      "folder_id": "1GC_TMv_pdi6fapbzdrpGB40nAUIgk4ut",
+      "mp4_mtime": 1797421863.0,
+      "audit_version": 2,
+      "blocking_issue_count": 0,
+      "files": {
+        "mp4": {
+          "md5Checksum": "94014b8284bf5efc1531d8b067e017ab",
+          "mimeType": "video/mp4",
+          "size": "7241601392",
+          "id": "1JgCVSKeBrCyEWv4H5WYApKyzvs8a69_K",
+          "name": "weZamyatin_qwen3_faster_clone_active_line.mp4",
+          "modifiedTime": "2026-12-16T11:59:53.603Z"
+        },
+        "wav": {
+          "md5Checksum": "da4aa4148e11b87d2f50ff96f96ac3ce",
+          "mimeType": "audio/wav",
+          "size": "1064866690",
+          "id": "1Pv_PWXz2wPbH-w_KTi8irPPycHtBrUpR",
+          "name": "weZamyatin_qwen3_faster_clone.wav",
+          "modifiedTime": "2026-12-16T12:00:41.470Z"
+        },
+        "txt": {
+          "md5Checksum": "654ee57f3ca55e0137c7129fdbca44de",
+          "mimeType": "text/plain",
+          "size": "359912",
+          "id": "14iI5A64af6zBJrjVO1Vp1Rk15wAkV8y9",
+          "name": "weZamyatin.txt",
+          "modifiedTime": "2026-12-16T12:00:50.262Z"
+        },
+        "source": {
+          "md5Checksum": "6d6315950f829a8815f19e0110bbcaa7",
+          "mimeType": "application/epub+zip",
+          "size": "274891",
+          "id": "15G0I4j-t6lmq11Qo4XgqA4jaAgqsgDUJ",
+          "name": "weZamyatin_source.epub",
+          "modifiedTime": "2026-12-16T12:00:56.425Z"
+        }
+      },
+      "scratch_prune": {
+        "pruned": true,
+        "out_dir": "/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/generated/audiobooks-we_zamyatin-full_20261216_v1",
+        "timestamp": "2026-12-16T12:05:26.348316+00:00"
+      },
+      "verified_at": "2026-12-16T12:00:59.289552+00:00"
+    }
+  }
+}
