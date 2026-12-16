@@ -353,7 +353,7 @@ def _remote_file_stat(host: str, remote_path: str) -> tuple[int, float]:
 
 
 def _prune_remote_media(host: str, out_dir: str, stem: str) -> dict[str, Any]:
-    """Delete heavy remote media (mp4, combined wav, synthesized chunk wavs) after verified Drive upload."""
+    """Delete heavy remote media (mp4, combined wav, chunk wavs, autoscroll frames) after verified Drive upload."""
     q_dir = shlex.quote(out_dir)
     q_stem = shlex.quote(stem)
     cmd = (
@@ -362,7 +362,8 @@ def _prune_remote_media(host: str, out_dir: str, stem: str) -> dict[str, Any]:
         f"{q_dir}/{q_stem}_qwen3_faster_clone.wav "
         f"{q_dir}/{q_stem}/chunks/*.wav "
         f"{q_dir}/{q_stem}/qwen3_faster_clone/chunks/*.wav "
-        f"{q_dir}/{q_stem}/qwen3_faster_clone/chunk_audit/original_failed_chunks/*/*.wav"
+        f"{q_dir}/{q_stem}/qwen3_faster_clone/chunk_audit/original_failed_chunks/*/*.wav "
+        f"&& rm -rf {q_dir}/autoscroll_video_*"
     )
     subprocess.run(["ssh", "-o", "BatchMode=yes", host, cmd], check=True)
     return {"pruned": True, "out_dir": out_dir, "timestamp": datetime.now(timezone.utc).isoformat()}

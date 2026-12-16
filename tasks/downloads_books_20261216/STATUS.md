@@ -51,24 +51,26 @@ Verified from `csc-projects -p project_2010549`, `csc-workspaces`, and `squeue` 
 
 ---
 
-## 3. What CSC Sees vs Cannot See (`R8`) & Workflow vs Actual Outcome (`R9`, `R10`)
+## 3. What CSC Sees vs Cannot See (`R8`) & Workflow vs Actual Outcome (`R9`, `R10`, `R15`)
 
 - **What CSC staff / accounting CAN see (`R8`)**:
   - Slurm accounting (`sacct` / `squeue`) on `project_2010549`: job IDs, job names, node allocations, runtimes, exit codes, and `GPU BU` / `CPU BU` / `Storage BU` usage.
   - Files currently stored on CSC filesystems (`/scratch/project_2010549`, `/projappl/project_2010549`, `/users/ruwododa`), which now consist strictly of job scripts, Slurm `.out` logs, cleaned `.txt` inputs, chunk audit/ASR JSON metadata (`5.3M–35M` per book), and shared venvs.
 - **What CSC CANNOT see (`R8`)**:
-  - The `87.50 GB` of rendered MP4s and `18.37 GB` of audio-only WAVs uploaded to Google Drive (`Books/` and `Junk/`) whose Roihu media copies have all been deleted from `/scratch`.
+  - The `87.50 GB` of rendered MP4s and `18.37 GB` of audio-only WAVs uploaded to Google Drive (`Books/`, plus the now-trashed temporary `Junk/` archival batch) whose Roihu media copies have all been deleted from `/scratch`.
   - Files residing solely on your local Mac (`~/Downloads`, local workspace).
-- **Workflow vs Actual Outcome (`R9`, `R10`)**:
-  - Initially, GPU batch jobs (`4035281..4035304`) did not auto-publish or prune `/scratch`. After deploying `publish_audiobooks_to_drive.py --watch --prune-scratch` alongside chunk self-heal and ASR gap recovery, **all `14 / 14` books** completed the full automated pipeline end-to-end: clean audit (`blocking_issue_count == 0`), CPU active-line MP4 render (`0:0`), 4-file upload + byte-verification into `Drive/Books/<Title>/`, and `/scratch` media pruning (`media_files=0` everywhere).
+- **Workflow vs Actual Outcome (`R9`, `R10`, `R15`)**:
+  - Initially, GPU batch jobs (`4035281..4035304`) did not auto-publish or prune `/scratch`. After deploying `publish_audiobooks_to_drive.py --watch --prune-scratch` alongside chunk self-heal and ASR gap recovery, **all `14 / 14` books** completed the full automated pipeline end-to-end: clean audit (`blocking_issue_count == 0`), CPU active-line MP4 render (`0:0`), 4-file upload + byte-verification into `Drive/Books/<Title>/`, and `/scratch` media pruning (`media_files=0` everywhere, `squeue` empty).
+  - Post-upload cleanup (`_prune_remote_media` called only by `_publish_one_book` after all 4 Drive assets verify `size > 0`) now also deletes any `autoscroll_video_*` temp directories on Roihu and is covered by `test_publish_one_book_gates_prune_on_all_four_verified_uploads` (no pruning on upload failure or zero-byte receipt).
 
 ---
 
-## 4. Old Media Archival to `Drive/Junk` & Roihu Cleanup (`R5`)
+## 4. Old Media Archival to `Drive/Junk`, Roihu Cleanup (`R5`), & Trash Disposal (`R14`)
 
-- Google Drive destination: `Drive/Junk/roihu_old_audio_video_20261216` (`11Dnm0qxRJBQMCPJjjnlBpwt2wKdQz921`, parent `1Cg5VO1gdaC3jWKsLhpgzXWz-MfZwGxb1`).
+- Temporary Google Drive archive destination: `Drive/Junk/roihu_old_audio_video_20261216` (`11Dnm0qxRJBQMCPJjjnlBpwt2wKdQz921`, parent `1Cg5VO1gdaC3jWKsLhpgzXWz-MfZwGxb1`).
 - Archival receipt ledger: [drive_junk_receipts.json](drive_junk_receipts.json) (`16` files, `6,028,234,999` bytes total, byte-size + MD5 verified).
 - Verified `REMOVED` on Roihu: `/scratch/project_2010549/ruwododa/hindu-render`, `/scratch/project_2010549/ruwododa/hindu-csc`, and `/scratch/project_2010549/ruwododa/textToAudioTTS-roihu/library/thoughtForms/soul_architect/thoughtForms_soulArchitect.wav`.
+- **Moved to Google Drive Trash (`R14`)**: Inspected `roihu_old_audio_video_20261216` (`thoughtForms_soulArchitect.wav` + `15` `hindu-render` MP4 clips), confirmed it was superseded by the final `14/14` `Drive/Books/` deliverables, moved folder `11Dnm0qxRJBQMCPJjjnlBpwt2wKdQz921` to recoverable Drive Trash via Drive API `PATCH` (`HTTP 200`, `trashed: True`), and verified `find_file_in_folder("roihu_old_audio_video_20261216", "1Cg5VO1gdaC3jWKsLhpgzXWz-MfZwGxb1") is None`.
 
 ---
 
@@ -111,11 +113,12 @@ Verified from `csc-projects -p project_2010549`, `csc-workspaces`, and `squeue` 
 
 ---
 
-## 7. Pipeline Commits & Secret Audit (`R12`)
+## 7. Pipeline Commits & Secret Audit (`R12`, `R15`)
 
 - **Pipeline commits pushed on `origin/main`**:
   - `8934ba8e` — `Automate Drive publishing, ASR 30s gap recovery, garble auto-heal, and Talbot/2026-12-16 repairs` (`39` files, `+4,479` lines, `secret_hits=0`)
   - `b299a6d8` — `Fix unexported env lookup in publish_manifest and make reaudit idempotent` (`2` files, `+71` lines, `secret_hits=0`)
   - `5ec5ab4ce469d29cce67d97fe676521bcf7adbc2` — `Harden Drive pruning/verification, OCR diagram scrubbing, and verified chunk seeding` (`10` files, `+892` lines, `secret_hits=0`)
-  - Plus final ledger commit recording verified `14/14` Drive publications, Talbot heal results, and final `16:46:58 EET` CSC BUs.
-- **Test & secret verification**: `pytest` suite (`24 passed`), `COMMIT_SCAN` confirmed `0` secrets across all staged/pushed commits, and unrelated pre-existing unstaged deletions in the working tree remain untouched.
+  - `d65d4ceb` — `Record verified 14/14 Drive Books publications, Talbot heal, and final CSC accounting`
+  - Plus follow-up cleanup-hardening commit removing `autoscroll_video_*` during `_prune_remote_media`, verifying post-upload cleanup gating in `test_publish_audiobooks_to_drive.py`, and recording `Drive/Junk/roihu_old_audio_video_20261216` Trash disposal.
+- **Test & secret verification**: `pytest` suite (`25 passed`), `COMMIT_SCAN` confirmed `0` secrets across staged/pushed commits, and unrelated pre-existing unstaged deletions in the working tree remain untouched.

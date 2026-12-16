@@ -15,8 +15,10 @@ for path_str in (str(SCRIPTS_DIR), str(REPO_ROOT)):
         sys.path.insert(0, path_str)
 
 from publish_audiobooks_to_drive import (  # noqa: E402
+    PublishTarget,
     _already_verified,
     _prune_remote_media,
+    _publish_one_book,
     _remote_probe_script,
     _should_skip_existing,
     _target_ready,
@@ -259,3 +261,95 @@ def test_prune_remote_media_targets_model_chunk_wavs(monkeypatch) -> None:
     remote_cmd = calls[0][-1]
     assert "shamanism/qwen3_faster_clone/chunks/*.wav" in remote_cmd
     assert "original_failed_chunks/*/*.wav" in remote_cmd
+    assert "autoscroll_video_*" in remote_cmd
+
+
+def test_publish_one_book_gates_prune_on_all_four_verified_uploads(monkeypatch) -> None:
+    import threading
+    import pytest
+
+    target = PublishTarget(
+        stem="shamanism",
+        slug="shamanism",
+        title="Shamanism",
+        run_label="20261216",
+    )
+    state = {
+        "mp4_path": "/scratch/out/shamanism_qwen3_faster_clone_active_line.mp4",
+        "mp4_size": 1000,
+        "mp4_mtime": 1.0,
+        "wav_path": "/scratch/out/shamanism_qwen3_faster_clone_chapter_gaps.wav",
+        "wav_size": 500,
+        "wav_mtime": 1.0,
+        "out_dir": "/scratch/out",
+        "audit": {"audit_version": 2, "blocking_issue_count": 0},
+    }
+
+    def run_case(
+        fail_stage: str | None = None,
+        zero_source: bool = False,
+        prune_calls_out: list[tuple[str, str, str]] | None = None,
+    ):
+        events: list[str] = []
+        prune_calls = prune_calls_out if prune_calls_out is not None else []
+
+        monkeypatch.setattr("publish_audiobooks_to_drive.DriveClient", lambda authuser=0: object())
+        monkeypatch.setattr("publish_audiobooks_to_drive.ensure_folder", lambda drive, title, parent: "folder-123")
+        monkeypatch.setattr("publish_audiobooks_to_drive.trash_existing", lambda *a, **kw: None)
+
+        def fake_upload_remote(drive, remote_path, folder_id, name, expected_size, *, source_mtime=0.0, replace=False):
+            kind = "mp4" if name.endswith(".mp4") else "wav"
+            events.append(kind)
+            if fail_stage == kind:
+                raise RuntimeError(f"upload failed at {kind}")
+            return {"id": f"id-{kind}", "name": name, "size": str(expected_size)}
+
+        def fake_upload_txt_and_source(drive, tgt, st, folder_id, host, *, replace=False):
+            events.append("txt_and_source")
+            if fail_stage == "txt_and_source":
+                raise RuntimeError("upload failed at txt_and_source")
+            source_size = "0" if zero_source else "250"
+            return (
+                {"id": "id-txt", "name": f"{tgt.stem}_cleaned.txt", "size": "120"},
+                {"id": "id-src", "name": f"{tgt.stem}.pdf", "size": source_size},
+            )
+
+        def fake_prune(host, out_dir, stem):
+            events.append("prune")
+            prune_calls.append((host, out_dir, stem))
+            return {"pruned": True, "out_dir": out_dir}
+
+        monkeypatch.setattr("publish_audiobooks_to_drive._upload_remote_asset", fake_upload_remote)
+        monkeypatch.setattr("publish_audiobooks_to_drive._upload_txt_and_source", fake_upload_txt_and_source)
+        monkeypatch.setattr("publish_audiobooks_to_drive._prune_remote_media", fake_prune)
+
+        return (
+            _publish_one_book(
+                target,
+                state,
+                host="roihu",
+                books_folder_id="books-root",
+                replace=False,
+                prune_scratch=True,
+                authuser=0,
+                thread_local=threading.local(),
+            ),
+            events,
+            prune_calls,
+        )
+
+    receipt, events, prune_calls = run_case()
+    assert events == ["mp4", "wav", "txt_and_source", "prune"]
+    assert prune_calls == [("roihu", "/scratch/out", "shamanism")]
+    assert receipt["scratch_prune"]["pruned"] is True
+
+    for stage in ("mp4", "wav", "txt_and_source"):
+        failed_prune_calls: list[tuple[str, str, str]] = []
+        with pytest.raises(RuntimeError):
+            run_case(fail_stage=stage, prune_calls_out=failed_prune_calls)
+        assert failed_prune_calls == []
+
+    zero_prune_calls: list[tuple[str, str, str]] = []
+    with pytest.raises(RuntimeError, match="Incomplete Drive receipt"):
+        run_case(zero_source=True, prune_calls_out=zero_prune_calls)
+    assert zero_prune_calls == []
