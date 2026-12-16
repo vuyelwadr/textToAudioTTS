@@ -1,0 +1,13 @@
+{
+  "submitted_at_utc": "2026-12-16T11:13:00Z",
+  "account": "project_2010549",
+  "partition": "gpumedium",
+  "jobs": [
+    {"script": "repair_01_inSorcerysShadow.slurm", "job_id": "4051796", "stem": "inSorcerysShadow", "nice": 0},
+    {"script": "reaudit_9_completed.slurm", "job_id": "4051797", "stem": "reaudit_9_completed", "nice": 0},
+    {"script": "repair_04_mamaLola.slurm", "job_id": "4051798", "stem": "mamaLola", "nice": 50},
+    {"script": "repair_05_divineHorsemen.slurm", "job_id": "4051799", "stem": "divineHorsemen", "nice": 50},
+    {"script": "repair_09_alchemyOfFinance.slurm", "job_id": "4051800", "stem": "alchemyOfFinance", "nice": 50},
+    {"script": "submit_talbot_healed.slurm", "job_id": "4051801", "stem": "mysticismAndNewPhysics", "nice": 50}
+  ]
+}

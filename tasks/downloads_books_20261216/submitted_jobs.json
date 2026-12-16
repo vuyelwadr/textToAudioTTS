@@ -1,0 +1,80 @@
+[
+  {
+    "priority": 1,
+    "stem": "inSorcerysShadow",
+    "job_id": "4035281",
+    "nice": 0
+  },
+  {
+    "priority": 2,
+    "stem": "hungerHamsun",
+    "job_id": "4035282",
+    "nice": 100
+  },
+  {
+    "priority": 3,
+    "stem": "weZamyatin",
+    "job_id": "4035283",
+    "nice": 100
+  },
+  {
+    "priority": 4,
+    "stem": "mamaLola",
+    "job_id": "4035284",
+    "nice": 100
+  },
+  {
+    "priority": 5,
+    "stem": "divineHorsemen",
+    "job_id": "4035286",
+    "nice": 100
+  },
+  {
+    "priority": 6,
+    "stem": "boilingEnergy",
+    "job_id": "4035293",
+    "nice": 100
+  },
+  {
+    "priority": 7,
+    "stem": "serpentAndTheRainbow",
+    "job_id": "4035295",
+    "nice": 100
+  },
+  {
+    "priority": 8,
+    "stem": "manWhoSolvedTheMarket",
+    "job_id": "4035296",
+    "nice": 100
+  },
+  {
+    "priority": 9,
+    "stem": "alchemyOfFinance",
+    "job_id": "4035298",
+    "nice": 100
+  },
+  {
+    "priority": 10,
+    "stem": "blindsight",
+    "job_id": "4035299",
+    "nice": 100
+  },
+  {
+    "priority": 11,
+    "stem": "shamanism",
+    "job_id": "4035300",
+    "nice": 200
+  },
+  {
+    "priority": 12,
+    "stem": "espPsychokinesis",
+    "job_id": "4035303",
+    "nice": 200
+  },
+  {
+    "priority": 13,
+    "stem": "dreamsAndAstralTravel",
+    "job_id": "4035304",
+    "nice": 200
+  }
+]

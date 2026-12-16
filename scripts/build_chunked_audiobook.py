@@ -147,7 +147,8 @@ PRECHAPTER_NOTE_LINE_PATTERN = re.compile(r"^\s*\d{3,4}\s+")
 DEFAULT_PRECHAPTER_NOTE_LOOKBACK = 260
 DEFAULT_PRECHAPTER_NOTE_MIN_LINES = 100
 DEFAULT_PRECHAPTER_NOTE_MIN_RATIO = 0.55
-DEFAULT_MAX_HEAL_ATTEMPTS = 2
+DEFAULT_MAX_HEAL_ATTEMPTS = 4
+HEAL_TEMPERATURE_SCHEDULE = ("0.80", "0.72", "0.65", "0.95")
 # Matches scripts/chunk_alignment_audit.py's _chunk_index_from_path filename
 # convention (chunk_<index>_<hash>.<ext>) so blocking_chunk_indices reported by
 # the audit can be mapped back to this module's own chunk_files/chunk_outputs
@@ -292,11 +293,7 @@ def parse_args() -> argparse.Namespace:
         "--max-heal-attempts",
         type=int,
         default=DEFAULT_MAX_HEAL_ATTEMPTS,
-        help=(
-            "Maximum number of resynthesis retries per still-blocking chunk when "
-            "--heal-blocking-chunks is enabled (default 2, i.e. up to 3 total "
-            "tries including the original synthesis)."
-        ),
+        help="Resynthesis retries per blocking chunk with --heal-blocking-chunks (default 4).",
     )
     parser.add_argument(
         "--sanitize-prechapter-note-blocks",
@@ -732,6 +729,7 @@ def write_model_script(
     restrict_to_chunk_subset: bool,
     script_filename: str = "run_chunks.sh",
     worker_manifest_filename: str = "batch_worker_manifest.json",
+    temperature: str | None = None,
 ) -> tuple[Path, list[Path]]:
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
@@ -743,19 +741,10 @@ def write_model_script(
     worker_manifest_path = logs_dir / worker_manifest_filename
 
     chunk_outputs = [chunk_audio_dir / f"{chunk_text.stem}.wav" for chunk_text in chunk_files]
-    runner_args = (
-        build_batch_runner_args(
-            model_name,
-            reference_audio=reference_audio,
-            reference_text_file=reference_text_file,
-        )
-        if batch_mode
-        else build_runner_args(
-            model_name,
-            reference_audio=reference_audio,
-            reference_text_file=reference_text_file,
-        )
-    )
+    fn = build_batch_runner_args if batch_mode else build_runner_args
+    runner_args = fn(model_name, reference_audio=reference_audio, reference_text_file=reference_text_file)
+    if temperature:
+        set_arg_value(runner_args, "--temperature", temperature)
 
     lines = [
         "#!/usr/bin/env bash",
@@ -1009,9 +998,6 @@ def heal_blocking_chunk_indices(
     """
     spec = MODEL_SPECS[model_name]
     model_dir = model_root / model_name
-    # render_model() already creates these before it ever reaches the audit
-    # step, but this function must also be safe to call on its own (as the
-    # tests do), so don't rely on that.
     (model_dir / "chunks").mkdir(parents=True, exist_ok=True)
     (model_dir / "logs").mkdir(parents=True, exist_ok=True)
     archive_root = audit_root / "original_failed_chunks"
@@ -1036,25 +1022,23 @@ def heal_blocking_chunk_indices(
             archive_root=archive_root,
             attempt_number=attempt_number,
         )
+        heal_temp = HEAL_TEMPERATURE_SCHEDULE[(attempt_number - 1) % len(HEAL_TEMPERATURE_SCHEDULE)]
         print(
             f"[heal] {spec.label}: attempt {attempt_number}/{max_heal_attempts} "
-            f"resynthesizing {len(blocking_indices)} blocking chunk(s) "
+            f"resynthesizing {len(blocking_indices)} blocking chunk(s) at temperature={heal_temp} "
             f"({', '.join(str(index) for index in blocking_indices[:20])}); "
             f"original artifacts archived to {archive_dir}"
         )
 
         heal_chunk_files = [chunk_index_to_files[index][0] for index in blocking_indices]
         heal_script_path, heal_chunk_outputs = write_model_script(
-            model_name,
-            heal_chunk_files,
-            model_root=model_root,
-            chunk_root=heal_chunk_files[0].parent,
-            reference_audio=reference_audio,
-            reference_text_file=reference_text_file,
-            force=True,
-            restrict_to_chunk_subset=True,
+            model_name, heal_chunk_files,
+            model_root=model_root, chunk_root=heal_chunk_files[0].parent,
+            reference_audio=reference_audio, reference_text_file=reference_text_file,
+            force=True, restrict_to_chunk_subset=True,
             script_filename=f"run_chunks_heal_attempt_{attempt_number}.sh",
             worker_manifest_filename=f"batch_worker_manifest_heal_attempt_{attempt_number}.json",
+            temperature=heal_temp,
         )
 
         run_env = os.environ.copy()

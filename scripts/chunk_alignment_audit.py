@@ -13,15 +13,38 @@ import re
 from pathlib import Path
 from typing import Iterable
 
-from make_autoscroll_video import (
-    ALIGNMENT_TOKEN_PATTERN,
-    load_chunk_audio_path_entries,
-    load_chunk_text_entries,
-    normalize_alignment_token,
-    probe_audio_duration,
-    resolve_asr_device,
-    transcribe_audio_words,
-)
+try:
+    from scripts.asr_gap_recovery import (
+        expand_numeric_tokens_with_indices,
+        non_english_token_ratio,
+        timing_gap_metrics,
+        unmatched_run_metrics,
+    )
+    from scripts.make_autoscroll_video import (
+        ALIGNMENT_TOKEN_PATTERN,
+        load_chunk_audio_path_entries,
+        load_chunk_text_entries,
+        normalize_alignment_token,
+        probe_audio_duration,
+        resolve_asr_device,
+        transcribe_audio_words,
+    )
+except ImportError:
+    from asr_gap_recovery import (
+        expand_numeric_tokens_with_indices,
+        non_english_token_ratio,
+        timing_gap_metrics,
+        unmatched_run_metrics,
+    )
+    from make_autoscroll_video import (
+        ALIGNMENT_TOKEN_PATTERN,
+        load_chunk_audio_path_entries,
+        load_chunk_text_entries,
+        normalize_alignment_token,
+        probe_audio_duration,
+        resolve_asr_device,
+        transcribe_audio_words,
+    )
 
 
 @dataclass(frozen=True)
@@ -57,8 +80,11 @@ def tokenize_text_with_spans(text: str) -> list[TokenSpan]:
 
 
 def score_alignment(expected_tokens: list[str], actual_tokens: list[str], *, label: str) -> AlignmentScore:
-    matcher = SequenceMatcher(a=expected_tokens, b=actual_tokens, autojunk=False)
-    matched_tokens = 0
+    exp_ex, exp_map = expand_numeric_tokens_with_indices(expected_tokens)
+    act_ex, act_map = expand_numeric_tokens_with_indices(actual_tokens)
+    matcher = SequenceMatcher(a=exp_ex, b=act_ex, autojunk=False)
+    matched_exp_orig: set[int] = set()
+    matched_act_orig: set[int] = set()
     first_expected_index: int | None = None
     first_actual_index: int | None = None
     last_expected_index: int | None = None
@@ -67,23 +93,26 @@ def score_alignment(expected_tokens: list[str], actual_tokens: list[str], *, lab
     for block in matcher.get_matching_blocks():
         if block.size <= 0:
             continue
-        matched_tokens += block.size
+        for k in range(block.size):
+            matched_exp_orig.add(exp_map[block.a + k])
+            matched_act_orig.add(act_map[block.b + k])
         if first_expected_index is None:
-            first_expected_index = block.a
-            first_actual_index = block.b
-        last_expected_index = block.a + block.size - 1
-        last_actual_index = block.b + block.size - 1
+            first_expected_index = exp_map[block.a]
+            first_actual_index = act_map[block.b]
+        last_expected_index = exp_map[block.a + block.size - 1]
+        last_actual_index = act_map[block.b + block.size - 1]
 
-    expected_ratio = matched_tokens / max(1, len(expected_tokens))
-    actual_ratio = matched_tokens / max(1, len(actual_tokens))
-    if expected_ratio <= 0.0 or actual_ratio <= 0.0:
-        score = 0.0
-    else:
-        score = 2.0 * expected_ratio * actual_ratio / (expected_ratio + actual_ratio)
+    expected_ratio = len(matched_exp_orig) / max(1, len(expected_tokens))
+    actual_ratio = len(matched_act_orig) / max(1, len(actual_tokens))
+    score = (
+        0.0
+        if expected_ratio <= 0.0 or actual_ratio <= 0.0
+        else 2.0 * expected_ratio * actual_ratio / (expected_ratio + actual_ratio)
+    )
 
     return AlignmentScore(
         label=label,
-        matched_tokens=matched_tokens,
+        matched_tokens=len(matched_exp_orig),
         expected_token_count=len(expected_tokens),
         actual_token_count=len(actual_tokens),
         expected_ratio=expected_ratio,
@@ -124,6 +153,126 @@ def _chunk_index_from_path(path: Path) -> int:
     return int(match.group(1))
 
 
+def _is_valid_foreign_language_pass(
+    current_tokens: list[str],
+    current_score: AlignmentScore,
+    *,
+    transcription_model: str,
+    duration: float,
+    decoder_ceiling_seconds: float,
+    min_expected_ratio_hard: float,
+    has_gap_issue: bool,
+) -> bool:
+    if not transcription_model.endswith(".en") or has_gap_issue:
+        return False
+    if decoder_ceiling_seconds > 0 and duration >= decoder_ceiling_seconds:
+        return False
+    if non_english_token_ratio(current_tokens) < 0.18:
+        return False
+    if current_score.expected_ratio < min_expected_ratio_hard or current_score.actual_ratio < 0.65:
+        return False
+    first_i, last_i = current_score.first_expected_index, current_score.last_expected_index
+    return first_i is not None and last_i is not None and first_i <= 3 and last_i >= len(current_tokens) - 4
+
+
+def _build_blocking_rules(
+    *,
+    chunk_index: int,
+    transcript_tokens: list[str],
+    current_score: AlignmentScore,
+    better_neighbor_index: int | None,
+    prefix_replay: dict[str, object] | None,
+    duration: float,
+    decoder_ceiling_seconds: float,
+    min_current_score: float,
+    min_expected_ratio: float,
+    min_actual_ratio_for_truncation: float,
+    min_expected_ratio_hard: float,
+    max_asr_gap: float,
+    max_word_dur: float,
+    tail_gap: float,
+    max_unmatched_exp: int,
+    max_unmatched_act: int,
+    gap_issue: bool,
+    foreign_ok: bool,
+) -> list[tuple[bool, str, str]]:
+    hit_ceiling = decoder_ceiling_seconds > 0 and duration >= decoder_ceiling_seconds
+    hit_hard_cov = min_expected_ratio_hard > 0 and current_score.expected_ratio < min_expected_ratio_hard
+    hit_trunc = (
+        current_score.expected_ratio < min_expected_ratio
+        and current_score.actual_ratio >= min_actual_ratio_for_truncation
+    )
+    hit_garble_seg = not foreign_ok and (max_unmatched_exp >= 18 or max_unmatched_act >= 18)
+    prev_idx = prefix_replay["previous_chunk_index"] if prefix_replay is not None else ""
+    return [
+        (better_neighbor_index is not None, "wrong_chunk_match", f"audio matched chunk {better_neighbor_index} better than current chunk {chunk_index}"),
+        (prefix_replay is not None, "replays_previous_chunk", f"audio begins with previous chunk {prev_idx} tail"),
+        (hit_ceiling, "decoder_ceiling", f"audio duration {duration:.2f}s reached the decoder ceiling (>= {decoder_ceiling_seconds:.2f}s); generation likely ran away or was truncated"),
+        (not transcript_tokens, "empty_transcript", "ASR produced no timed words for chunk audio"),
+        (gap_issue, "garbled_audio_gap", f"garbled audio / ASR stall detected (max_gap={max_asr_gap:.2f}s, max_word={max_word_dur:.2f}s, tail_gap={tail_gap:.2f}s)"),
+        (current_score.score < min_current_score and not foreign_ok, "low_match", f"current chunk score {current_score.score:.3f} below threshold {min_current_score:.3f}"),
+        (hit_hard_cov, "low_coverage", f"audio covered too little of the expected chunk text ({current_score.expected_ratio:.3f} < {min_expected_ratio_hard:.3f})"),
+        (hit_trunc, "truncated_current_chunk", f"audio covered too little of the expected chunk text ({current_score.expected_ratio:.3f} < {min_expected_ratio:.3f}) while still matching its own transcript strongly ({current_score.actual_ratio:.3f} >= {min_actual_ratio_for_truncation:.3f})"),
+        (hit_garble_seg, "garbled_segment", f"mid-chunk garbled or hallucinated segment ({max_unmatched_exp} expected / {max_unmatched_act} actual consecutive unmatched tokens)"),
+    ]
+
+
+def _classify_chunk_status(
+    *,
+    chunk_index: int,
+    current_tokens: list[str],
+    transcript_tokens: list[str],
+    current_score: AlignmentScore,
+    current_token_spans: list[tuple[int, int]],
+    better_neighbor_index: int | None,
+    prefix_replay: dict[str, object] | None,
+    duration: float,
+    decoder_ceiling_seconds: float,
+    min_current_score: float,
+    min_expected_ratio: float,
+    min_actual_ratio_for_truncation: float,
+    min_expected_ratio_hard: float,
+    trim_min_chars: int,
+    trim_min_tokens: int,
+    max_asr_gap: float,
+    max_word_dur: float,
+    tail_gap: float,
+    max_unmatched_exp: int,
+    max_unmatched_act: int,
+    transcription_model: str,
+) -> tuple[str, list[str], int | None, int | None, bool]:
+    gap_issue = max_asr_gap >= 3.2 or max_word_dur >= 2.8 or (tail_gap >= 4.0 and len(transcript_tokens) >= 3)
+    foreign_ok = _is_valid_foreign_language_pass(
+        current_tokens,
+        current_score,
+        transcription_model=transcription_model,
+        duration=duration,
+        decoder_ceiling_seconds=decoder_ceiling_seconds,
+        min_expected_ratio_hard=min_expected_ratio_hard,
+        has_gap_issue=gap_issue,
+    )
+    trim_char, trim_tok = None, None
+    first_exp = current_score.first_expected_index
+    if first_exp is not None and first_exp < len(current_token_spans):
+        trim_tok = first_exp
+        trim_char = int(current_token_spans[first_exp][0])
+
+    rules = _build_blocking_rules(
+        chunk_index=chunk_index, transcript_tokens=transcript_tokens, current_score=current_score,
+        better_neighbor_index=better_neighbor_index, prefix_replay=prefix_replay, duration=duration,
+        decoder_ceiling_seconds=decoder_ceiling_seconds, min_current_score=min_current_score,
+        min_expected_ratio=min_expected_ratio, min_actual_ratio_for_truncation=min_actual_ratio_for_truncation,
+        min_expected_ratio_hard=min_expected_ratio_hard, max_asr_gap=max_asr_gap, max_word_dur=max_word_dur,
+        tail_gap=tail_gap, max_unmatched_exp=max_unmatched_exp, max_unmatched_act=max_unmatched_act,
+        gap_issue=gap_issue, foreign_ok=foreign_ok,
+    )
+    for matched, status, reason in rules:
+        if matched:
+            return status, [reason], trim_char, trim_tok, False
+    is_trimmed = (trim_char or 0) >= trim_min_chars and (trim_tok or 0) >= trim_min_tokens
+    return ("trimmed_start" if is_trimmed else "ok"), [], trim_char, trim_tok, foreign_ok
+
+
 def _audit_chunk_task(
     task: dict[str, object],
     *,
@@ -153,18 +302,17 @@ def _audit_chunk_task(
     current_text = str(task["current_text"])
     current_tokens = list(task["current_tokens"])
     current_token_spans = [tuple(item) for item in task["current_token_spans"]]
-    candidate_token_map: dict[str, list[str]] = {
-        label: list(tokens)
-        for label, tokens in dict(task["candidate_token_map"]).items()
-    }
+    candidate_token_map = {label: list(tokens) for label, tokens in dict(task["candidate_token_map"]).items()}
     previous_tokens = list(task.get("previous_tokens") or [])
 
-    timed_words = transcribe_audio_words(
-        audio_path,
-        model_name=transcription_model,
-        device=device,
-        cache_dir=Path(cache_dir),
-    )
+    try:
+        timed_words = transcribe_audio_words(
+            audio_path, model_name=transcription_model, device=device, cache_dir=Path(cache_dir)
+        )
+    except RuntimeError as exc:
+        if "no timed words were produced" not in str(exc):
+            raise
+        timed_words = []
     transcript_tokens = [word.normalized for word in timed_words]
     transcript_text = " ".join(word.text for word in timed_words)
     duration = probe_audio_duration(audio_path)
@@ -172,102 +320,54 @@ def _audit_chunk_task(
     current_score = score_alignment(current_tokens, transcript_tokens, label="current")
     candidate_scores: dict[str, AlignmentScore] = {"current": current_score}
     for candidate_label, candidate_tokens in candidate_token_map.items():
-        if candidate_label == "current":
-            continue
-        candidate_scores[candidate_label] = score_alignment(candidate_tokens, transcript_tokens, label=candidate_label)
+        if candidate_label != "current":
+            candidate_scores[candidate_label] = score_alignment(candidate_tokens, transcript_tokens, label=candidate_label)
 
     prefix_replay = None
-    previous_tail_count = 0
     if previous_tokens:
-        previous_tail_tokens_list = previous_tokens[-previous_tail_tokens:]
-        previous_tail_count = len(previous_tail_tokens_list)
-        combined_tokens = previous_tail_tokens_list + current_tokens
-        combined_score = score_alignment(
-            combined_tokens,
-            transcript_tokens,
-            label=f"previous_tail_{int(task['previous_chunk_index'])}_plus_current",
+        prev_tail = previous_tokens[-previous_tail_tokens:]
+        combined = score_alignment(
+            prev_tail + current_tokens, transcript_tokens, label=f"previous_tail_{int(task['previous_chunk_index'])}_plus_current"
         )
-        candidate_scores[combined_score.label] = combined_score
+        candidate_scores[combined.label] = combined
         if (
-            previous_tail_count > 0
-            and combined_score.score >= current_score.score + replay_margin
-            and combined_score.first_expected_index is not None
-            and combined_score.first_expected_index < previous_tail_count
+            combined.score >= current_score.score + replay_margin
+            and combined.first_expected_index is not None
+            and combined.first_expected_index < len(prev_tail)
         ):
             prefix_replay = {
                 "previous_chunk_index": int(task["previous_chunk_index"]),
-                "previous_tail_token_count": previous_tail_count,
-                "first_expected_index": combined_score.first_expected_index,
-                "score_delta": combined_score.score - current_score.score,
+                "previous_tail_token_count": len(prev_tail),
+                "first_expected_index": combined.first_expected_index,
+                "score_delta": combined.score - current_score.score,
             }
 
     best_candidate = max(candidate_scores.values(), key=lambda item: item.score)
-    better_neighbor_index = None
-    if best_candidate.label.startswith("neighbor_") and best_candidate.score >= current_score.score + candidate_margin:
-        better_neighbor_index = int(best_candidate.label.split("_", 1)[1])
-
-    trim_start_char = None
-    trim_start_token = None
-    if current_score.first_expected_index is not None and current_score.first_expected_index < len(current_token_spans):
-        trim_start_token = current_score.first_expected_index
-        trim_start_char = int(current_token_spans[current_score.first_expected_index][0])
-
-    blocking_reasons: list[str] = []
-    status = "ok"
-    if better_neighbor_index is not None:
-        status = "wrong_chunk_match"
-        blocking_reasons.append(f"audio matched chunk {better_neighbor_index} better than current chunk {chunk_index}")
-    elif prefix_replay is not None:
-        status = "replays_previous_chunk"
-        blocking_reasons.append(f"audio begins with previous chunk {prefix_replay['previous_chunk_index']} tail")
-    elif decoder_ceiling_seconds > 0 and duration >= decoder_ceiling_seconds:
-        # Qwen3-TTS stops at its fixed 2048 audio-token ceiling (163.84 s at
-        # 12.5 Hz). A chunk at/above that duration almost always means the
-        # decoder ran away or never emitted EOS, so the audio is unusable even
-        # when the partial transcript happens to align.
-        status = "decoder_ceiling"
-        blocking_reasons.append(
-            f"audio duration {duration:.2f}s reached the decoder ceiling "
-            f"(>= {decoder_ceiling_seconds:.2f}s); generation likely ran away or was truncated"
-        )
-    elif current_score.score < min_current_score:
-        status = "low_match"
-        blocking_reasons.append(f"current chunk score {current_score.score:.3f} below threshold {min_current_score:.3f}")
-    elif min_expected_ratio_hard > 0 and current_score.expected_ratio < min_expected_ratio_hard:
-        # A runaway / heavily damaged take can have a low transcript
-        # self-match ratio too, which makes the truncation branch below miss
-        # it. Coverage this low means large parts of the chunk text were never
-        # spoken, so regenerate regardless of the transcript self-match.
-        status = "low_coverage"
-        blocking_reasons.append(
-            "audio covered too little of the expected chunk text "
-            f"({current_score.expected_ratio:.3f} < {min_expected_ratio_hard:.3f})"
-        )
-    elif (
-        current_score.expected_ratio < min_expected_ratio
-        and current_score.actual_ratio >= min_actual_ratio_for_truncation
-    ):
-        status = "truncated_current_chunk"
-        blocking_reasons.append(
-            "audio covered too little of the expected chunk text "
-            f"({current_score.expected_ratio:.3f} < {min_expected_ratio:.3f}) "
-            "while still matching its own transcript strongly "
-            f"({current_score.actual_ratio:.3f} >= {min_actual_ratio_for_truncation:.3f})"
-        )
-    elif (
-        trim_start_char is not None
-        and trim_start_char >= trim_min_chars
-        and trim_start_token is not None
-        and trim_start_token >= trim_min_tokens
-    ):
-        status = "trimmed_start"
-
-    corrected_text = write_corrected_text(
-        corrected_path,
-        current_text,
-        trim_start_char=trim_start_char if status == "trimmed_start" else None,
+    better_neighbor_index = (
+        int(best_candidate.label.split("_", 1)[1])
+        if best_candidate.label.startswith("neighbor_") and best_candidate.score >= current_score.score + candidate_margin
+        else None
+    )
+    max_asr_gap, max_word_dur, tail_gap = timing_gap_metrics(timed_words, duration)
+    is_foreign = transcription_model.endswith(".en") and non_english_token_ratio(current_tokens) >= 0.18
+    max_unmatched_exp, max_unmatched_act = unmatched_run_metrics(
+        current_tokens, transcript_tokens, is_foreign_passage=is_foreign
+    )
+    status, blocking_reasons, trim_start_char, trim_start_token, foreign_ok = _classify_chunk_status(
+        chunk_index=chunk_index, current_tokens=current_tokens, transcript_tokens=transcript_tokens,
+        current_score=current_score, current_token_spans=current_token_spans,
+        better_neighbor_index=better_neighbor_index, prefix_replay=prefix_replay, duration=duration,
+        decoder_ceiling_seconds=decoder_ceiling_seconds, min_current_score=min_current_score,
+        min_expected_ratio=min_expected_ratio, min_actual_ratio_for_truncation=min_actual_ratio_for_truncation,
+        min_expected_ratio_hard=min_expected_ratio_hard, trim_min_chars=trim_min_chars,
+        trim_min_tokens=trim_min_tokens, max_asr_gap=max_asr_gap, max_word_dur=max_word_dur,
+        tail_gap=tail_gap, max_unmatched_exp=max_unmatched_exp, max_unmatched_act=max_unmatched_act,
+        transcription_model=transcription_model,
     )
 
+    corrected_text = write_corrected_text(
+        corrected_path, current_text, trim_start_char=trim_start_char if status == "trimmed_start" else None
+    )
     return {
         "chunk_index": chunk_index,
         "audio_path": str(audio_path),
@@ -276,6 +376,12 @@ def _audit_chunk_task(
         "duration_seconds": duration,
         "status": status,
         "blocking_reasons": blocking_reasons,
+        "foreign_language_pass": foreign_ok,
+        "max_asr_gap_seconds": round(max_asr_gap, 3),
+        "max_word_duration_seconds": round(max_word_dur, 3),
+        "tail_gap_seconds": round(tail_gap, 3),
+        "max_unmatched_expected_run": max_unmatched_exp,
+        "max_unmatched_actual_run": max_unmatched_act,
         "best_candidate": asdict(best_candidate),
         "current_score": asdict(current_score),
         "candidate_scores": {label: asdict(score) for label, score in candidate_scores.items()},
@@ -440,6 +546,7 @@ def audit_chunk_alignment(
     trimmed_chunk_indices = [int(item["chunk_index"]) for item in results if item["status"] == "trimmed_start"]
 
     summary = {
+        "audit_version": 2,
         "chunk_count": len(results),
         "blocking_issue_count": len(blocking_chunk_indices),
         "blocking_chunk_indices": blocking_chunk_indices,

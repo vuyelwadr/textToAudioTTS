@@ -47,6 +47,7 @@ try:
         resolve_markers_path,
         resolve_plate_images,
     )
+    from scripts.asr_gap_recovery import cache_is_usable, recover_asr_timing_gaps
 except ImportError:
     from build_plates_manifest import (
         ILLUSTRATION_MARKER_PATTERN,
@@ -64,6 +65,7 @@ except ImportError:
         resolve_markers_path,
         resolve_plate_images,
     )
+    from asr_gap_recovery import cache_is_usable, recover_asr_timing_gaps
 
 
 @dataclass
@@ -450,37 +452,26 @@ def _load_whisper_model(model_name: str, device: str):
 
 
 def transcribe_audio_words(
-    audio_path: Path,
-    *,
-    model_name: str,
-    device: str,
-    cache_dir: Path | None = None,
+    audio_path: Path, *, model_name: str, device: str, cache_dir: Path | None = None
 ) -> list[TimedWord]:
     cache_path = build_asr_cache_path(audio_path, model_name, cache_dir)
     audio_stat = audio_path.stat()
     if cache_path.exists():
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
-        if (
+        cache_matches = (
             cached.get("audio_size") == audio_stat.st_size
             and cached.get("audio_mtime_ns") == audio_stat.st_mtime_ns
             and cached.get("model_name") == model_name
-        ):
-            words = cached.get("words", [])
-            if words:
-                return [TimedWord(**item) for item in words]
+        )
+        if cache_matches and cache_is_usable(cached, audio_path, probe_audio_duration):
+            return [TimedWord(**item) for item in cached["words"]]
 
     cache_key = (model_name, device)
     model = _WHISPER_MODEL_CACHE.get(cache_key)
     if model is None:
         model = _load_whisper_model(model_name, device)
         _WHISPER_MODEL_CACHE[cache_key] = model
-    segments, _ = model.transcribe(
-        str(audio_path),
-        beam_size=5,
-        word_timestamps=True,
-        condition_on_previous_text=False,
-        vad_filter=True,
-    )
+    segments, _ = model.transcribe(str(audio_path), beam_size=5, word_timestamps=True, condition_on_previous_text=False, vad_filter=True)
 
     timed_words: list[TimedWord] = []
     for segment in segments:
@@ -488,25 +479,17 @@ def transcribe_audio_words(
             if word.start is None or word.end is None:
                 continue
             normalized = normalize_alignment_token(word.word)
-            if not normalized:
-                continue
-            timed_words.append(
-                TimedWord(
-                    text=word.word.strip(),
-                    normalized=normalized,
-                    start=float(word.start),
-                    end=float(word.end),
-                )
-            )
+            if normalized:
+                timed_words.append(TimedWord(text=word.word.strip(), normalized=normalized, start=float(word.start), end=float(word.end)))
 
     if not timed_words:
         raise RuntimeError(f"no timed words were produced for {audio_path}")
 
+    duration = probe_audio_duration(audio_path) if audio_path.exists() else 0.0
+    timed_words = recover_asr_timing_gaps(audio_path, timed_words, duration, model, normalize_alignment_token, TimedWord)
     cache_payload = {
-        "audio_size": audio_stat.st_size,
-        "audio_mtime_ns": audio_stat.st_mtime_ns,
-        "model_name": model_name,
-        "words": [asdict(word) for word in timed_words],
+        "audio_size": audio_stat.st_size, "audio_mtime_ns": audio_stat.st_mtime_ns,
+        "model_name": model_name, "gap_recovery_v": 1, "words": [asdict(word) for word in timed_words],
     }
     cache_path.write_text(json.dumps(cache_payload, indent=2), encoding="utf-8")
     return timed_words

@@ -12,5 +12,7 @@ Project-specific rules for this repo:
 - For Qwen full-book runs, keep chunks small enough to avoid the model's fixed output ceiling. The production wrapper default is `CHUNK_SIZE=2200` and refuses values above `2600` unless `ALLOW_LARGE_QWEN_CHUNKS=1`; do not raise it without proving the chunk audit still passes.
 - When generating or rerendering active-line video, reuse the chunk ASR cache with `--active-line-asr-cache-dir` whenever it exists.
 - Prefer the cleaned `effective_input` and any `corrected_chunk_text_dir` over the raw source text when rendering video or debugging sync.
+- The chunk alignment audit also recovers Whisper 30s-window timing dropouts via `scripts/asr_gap_recovery.py`, detects garbled audio gaps (`>= 3.2 s`) or unmatched spans (`>= 18` words), and retries healing with varied temperatures up to `--max-heal-attempts 4`.
 - After any text-cleaning or chunking-rule change, use a fresh output root instead of resuming on top of a known-bad run tree.
+- For automated verification, Google Drive `Books/` delivery (`.mp4`, `_chapter_gaps.wav`, source book PDF/EPUB/MOBI, and cleaned `.txt`), and heavy `/scratch` cleanup, run `scripts/publish_audiobooks_to_drive.py --watch --prune-scratch` so only `blocking_issue_count == 0` and `audit_version >= 2` builds are uploaded and verified before pruning.
 - Never call an audiobook run done until you have checked the actual artifact, the chunk audit summary, and the Slurm job state yourself.

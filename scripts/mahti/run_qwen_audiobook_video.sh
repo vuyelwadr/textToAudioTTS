@@ -123,6 +123,11 @@ VIDEO_SUBMIT_GRES="${VIDEO_SUBMIT_GRES:-}"
 VIDEO_SUBMIT_MEM="${VIDEO_SUBMIT_MEM:-}"
 VIDEO_SUBMIT_ASR_DEVICE="${VIDEO_SUBMIT_ASR_DEVICE:-cpu}"
 VIDEO_SUBMIT_JOB_RECORD="${VIDEO_SUBMIT_JOB_RECORD:-$OUTPUT_DIR/${BOOK_STEM}_${MODEL}_video_job.txt}"
+BOOK_TITLE="${BOOK_TITLE:-$BOOK_STEM}"
+SOURCE_BOOK_FILE="${SOURCE_BOOK_FILE:-}"
+DRIVE_PUBLISH_ROOT="${DRIVE_PUBLISH_ROOT:-Books}"
+AUTO_PUBLISH_DRIVE="${AUTO_PUBLISH_DRIVE:-0}"
+PUBLISH_BOOK_CMD="${PUBLISH_BOOK_CMD:-}"
 REFERENCE_AUDIO="${REFERENCE_AUDIO:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.wav}"
 REFERENCE_TEXT_FILE="${REFERENCE_TEXT_FILE:-$REPO_ROOT/generated/clone_references_2026-04-25/brothersKarmatzov.clone_ref_60s.transcript.txt}"
 QWEN_SAFE_MAX_CHUNK_SIZE="${QWEN_SAFE_MAX_CHUNK_SIZE:-2600}"
@@ -314,4 +319,46 @@ if [[ "$GENERATE_VIDEO" == "1" ]]; then
         echo "[qwen-audiobook] video target: $VIDEO_OUTPUT"
         echo "[qwen-audiobook] video timing target: $TIMING_OUTPUT"
     fi
+fi
+
+PUBLISH_MANIFEST="$OUTPUT_DIR/publish_manifest.json"
+python - "$PUBLISH_MANIFEST" <<'PY'
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+manifest_path = Path(sys.argv[1])
+job_record = Path(os.environ.get("VIDEO_SUBMIT_JOB_RECORD", ""))
+video_job_id = None
+if job_record.exists():
+    m = re.search(r"Submitted batch job\s+(\d+)", job_record.read_text(encoding="utf-8", errors="ignore"))
+    if m:
+        video_job_id = m.group(1)
+
+payload = {
+    "book_stem": os.environ.get("BOOK_STEM", ""),
+    "book_slug": os.environ.get("BOOK_SLUG", ""),
+    "book_title": os.environ.get("BOOK_TITLE", ""),
+    "run_label": os.environ.get("RUN_LABEL", ""),
+    "output_dir": os.environ.get("OUTPUT_DIR", ""),
+    "work_dir": os.environ.get("WORK_DIR", ""),
+    "video_path": os.environ.get("VIDEO_OUTPUT", ""),
+    "audio_path": os.environ.get("CHAPTER_AUDIO_OUTPUT", ""),
+    "fallback_audio_path": os.environ.get("AUDIO_OUTPUT", ""),
+    "timing_path": os.environ.get("TIMING_OUTPUT", ""),
+    "text_file": os.environ.get("INPUT_FILE", ""),
+    "source_file": os.environ.get("SOURCE_BOOK_FILE", ""),
+    "audit_summary_path": str(Path(os.environ.get("WORK_DIR", "")) / os.environ.get("BOOK_STEM", "") / os.environ.get("MODEL", "qwen3_faster_clone") / "chunk_audit" / "audit_summary.json"),
+    "video_job_id": video_job_id,
+    "drive_publish_root": os.environ.get("DRIVE_PUBLISH_ROOT", "Books"),
+}
+manifest_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+PY
+echo "[qwen-audiobook] publish manifest: $PUBLISH_MANIFEST"
+
+if [[ "$AUTO_PUBLISH_DRIVE" == "1" && -n "$PUBLISH_BOOK_CMD" ]]; then
+    echo "[qwen-audiobook] triggering Drive publish hook: $PUBLISH_BOOK_CMD"
+    eval "$PUBLISH_BOOK_CMD"
 fi
